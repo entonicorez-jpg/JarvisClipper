@@ -15,7 +15,7 @@ Per ogni clip scelta dai:
 - "start" e "end" in secondi DENTRO la finestra del candidato: inizia poco prima del gancio/della frase che
   introduce il momento e finisci subito dopo la battuta o la reazione (non a metà frase: ~0.1 s prima della
   prima parola, ~0.3 s dopo l'ultima). Durata tra MIN e MAX secondi indicati,
-- "titolo" breve e accattivante per lo short, "hook" testo da sovraimpressione nei primi 2 secondi (anche
+- "titolo" breve e accattivante per lo short (massimo 60 caratteri, niente hashtag), "hook" testo da sovraimpressione nei primi 2 secondi (anche
   con emoji), "motivo" una frase semplice sul perché.
 Non scegliere momenti doppioni o sovrapposti. Ordina dal più virale."""
 
@@ -105,3 +105,85 @@ def _stile(kind):
         return impara.prompt_text(kind)
     except Exception:
         return ""
+
+
+FIND = """Sei l'esperto di short virali (TikTok, YouTube Shorts, Reels) di MrJake, streamer italiano di gaming.
+Ti do la trascrizione COMPLETA di una sua live (ogni riga: [inizio-fine in secondi] frase) e i momenti in cui
+alza molto la voce (⚡ picchi: urla, spaventi, reazioni forti). MrJake ti dice quali momenti vuole.
+La sua richiesta può contenere PIÙ TIPI di momenti (es. "le parti spaventose, quando canta, quando va a
+cambiarsi, la foto dei piedi"): cercali TUTTI, tipo per tipo, in tutta la live, e per ogni tipo prendi tutte le
+volte che succede (non fermarti al primo). Per le parti spaventose/reazioni usa anche i picchi ⚡.
+Ogni clip deve contenere la SCENA INTERA che lui descrive: se dice "da quando chiedo X fino a quando lei dice Y",
+parti dalla richiesta e finisci DOPO la frase finale. In quel caso puoi superare la durata MAX (fino a 240 s);
+altrimenti stai tra MIN e MAX. Inizia ~1 s prima della prima frase della scena, finisci ~1 s dopo l'ultima.
+Per ogni clip: "start" e "end" (secondi, come nella trascrizione), "categoria" (quale parte della richiesta
+soddisfa, poche parole), "score" 0-100 (quanto può andare virale), "titolo" breve per lo short (massimo 60
+caratteri, niente hashtag), "hook" testo da sovraimpressione nei primi 2 secondi (corto, anche con emoji, niente
+hashtag), "motivo" una frase semplice. Non mettere clip sovrapposte. Se un tipo di momento non c'è, non inventarlo."""
+
+FIND_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {"clips": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+        "start": {"type": "NUMBER"}, "end": {"type": "NUMBER"}, "categoria": {"type": "STRING"}, "score": {"type": "INTEGER"},
+        "titolo": {"type": "STRING"}, "hook": {"type": "STRING"}, "motivo": {"type": "STRING"}},
+        "required": ["start", "end", "score"]}}},
+    "required": ["clips"],
+}
+
+
+def find(segs, marks, opts, max_clips, min_len, max_len, dur, log=print):
+    """Gemini legge tutta la trascrizione e trova le scene chieste (anche lunghe e più tipi insieme)."""
+    key = opts["gemini_key"].strip()
+    want = (opts.get("clip_prompt") or "").strip()
+    lines = []
+    mk = sorted(marks, key=lambda m: m["t"])
+    j = 0
+    for sg in segs:
+        while j < len(mk) and mk[j]["t"] <= sg["s"]:
+            lines.append(f"⚡ [{mk[j]['t']:.0f}] picco di voce (forza {mk[j]['z']})")
+            j += 1
+        t = (sg.get("text") or " ".join(w["w"] for w in sg.get("words", []))).strip()
+        if t:
+            lines.append(f"[{sg['s']:.1f}-{sg['e']:.1f}] {t}")
+    while j < len(mk):
+        lines.append(f"⚡ [{mk[j]['t']:.0f}] picco di voce (forza {mk[j]['z']})")
+        j += 1
+    n = max(int(max_clips), 6)
+    text = (f"RICHIESTA DI MRJAKE: {want}\n"
+            f"Clip al massimo: {min(40, n * 2)} (prendi tutte quelle che corrispondono, anche meno) · "
+            f"durata MIN {min_len:.0f} s, MAX {max_len:.0f} s (scene intere fino a 240 s) · live lunga {dur:.0f} s\n\n"
+            "TRASCRIZIONE:\n" + "\n".join(lines))
+    body = {"system_instruction": {"parts": [{"text": FIND + _stile("clips")}]},
+            "contents": [{"role": "user", "parts": [{"text": text}]}],
+            "generationConfig": {"responseMimeType": "application/json", "responseSchema": FIND_SCHEMA, "temperature": 0.3,
+                                 "maxOutputTokens": 16384}}
+    res, last = None, None
+    for m in ai_edit.best_models(key)[:6]:
+        try:
+            raw, _ = ai_edit._req(f"{ai_edit.API}/v1beta/models/{m}:generateContent", key, json.dumps(body).encode(),
+                                  {"Content-Type": "application/json"}, "POST", timeout=900)
+            d = json.loads(raw)
+            res = ai_edit.loose_json("".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"]))
+            log(f"Gemini ({m}) ha letto tutta la live e trovato {len(res.get('clips', []))} momenti")
+            break
+        except RuntimeError as e:
+            last = e
+            if any(k in str(e).lower() for k in ("not found", "not supported", "no longer available", "deprecated", "not available", "high demand", "overloaded", "unavailable", "try again")):
+                continue
+            raise
+    if res is None:
+        raise last or RuntimeError("Gemini non risponde")
+    out = []
+    for o in res.get("clips", []):
+        try:
+            st, en = max(0.0, float(o["start"])), min(dur, float(o["end"]))
+        except Exception:
+            continue
+        if en - st < 3:
+            continue
+        if en - st < min_len:
+            en = min(dur, st + min_len)
+        en = min(en, st + 240)
+        o["start"], o["end"] = st, en
+        out.append(o)
+    return out

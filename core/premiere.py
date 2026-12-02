@@ -17,7 +17,101 @@ def path_url(p):
     return "file://localhost" + quote(p, safe="/:")
 
 
-def build_xml(clips, src, info, layout, rendered, out_xml, folder="Jarvis Clipper", light=None):
+def _tkf(when, v, bez=False):
+    ip = "<interpolation><name>bezier</name></interpolation>" if bez else ""
+    return f"<keyframe><when>{int(when)}</when><value>{v:.3f}</value>{ip}</keyframe>"
+
+
+def _transform(cx, cy, scale=100.0, skeys="", okeys="", pkeys="", shutter=False):
+    """Effetto Trasforma (ancora e posizione nello stesso punto: scala attorno a quel punto)."""
+    sc = lambda pid, nm: (f"<parameter><parameterid>{pid}</parameterid><name>{nm}</name><valuemin>0</valuemin>"
+                          f"<valuemax>10000</valuemax><value>{scale:.3f}</value>{skeys}</parameter>")
+    pt = lambda pid, nm, keys="": (f"<parameter><parameterid>{pid}</parameterid><name>{nm}</name>"
+                                   f"<value><horiz>{cx:.2f}</horiz><vert>{cy:.2f}</vert></value>{keys}</parameter>")
+    op = (f"<parameter><parameterid>opacity</parameterid><name>Opacity</name><valuemin>0</valuemin><valuemax>100</valuemax>"
+          f"<value>100</value>{okeys}</parameter>") if okeys else ""
+    sh = ("<parameter><parameterid>shutter_override</parameterid><name>Use Composition's Shutter Angle</name><value>TRUE</value></parameter>"
+          "<parameter><parameterid>shutter_angle</parameterid><name>Shutter Angle</name><value>360</value></parameter>") if shutter else ""
+    return ("<filter><effect><name>Transform</name><effectid>transform</effectid><effectcategory>Distort</effectcategory>"
+            "<effecttype>filter</effecttype><mediatype>video</mediatype>"
+            + pt("anchor", "Anchor Point") + pt("position", "Position", pkeys)
+            + "<parameter><parameterid>uniform_scale</parameterid><name>Uniform Scale</name><value>TRUE</value></parameter>"
+            + sc("scale_height", "Scale Height") + sc("scale_width", "Scale Width") + op + sh + "</effect></filter>")
+
+
+def _anim_keys(anim, F, cx, cy, d):
+    """Keyframe di entrata (e piccola uscita) per titolo/sottotitoli: (scala, opacità, posizione)."""
+    f = lambda s_: max(0, min(d, int(round(F(s_)))))
+    pk = lambda when, y: f"<keyframe><when>{int(when)}</when><value><horiz>{cx:.2f}</horiz><vert>{y:.2f}</vert></value></keyframe>"
+    sk = ok = pp = ""
+    if anim in ("pop", "pop_osc", "tremolio", "pop_su"):
+        sk = _tkf(0, 50) + _tkf(f(4 / 30), 108, True) + _tkf(f(7 / 30), 98, True) + _tkf(f(9 / 30), 100)
+    elif anim == "zoom":
+        sk = _tkf(0, 135) + _tkf(f(8 / 30), 100)
+    elif anim in ("rimbalzo", "scivola_giu", "scivola_su", "scivola"):
+        off = {"rimbalzo": -0.25 * 1920, "scivola_giu": -0.08 * 1920}.get(anim, 0.08 * 1920)
+        pp = pk(0, cy + off) + (pk(f(6 / 30), cy + 0.02 * 1920) + pk(f(9 / 30), cy - 0.012 * 1920) + pk(f(12 / 30), cy) if anim == "rimbalzo" else pk(f(8 / 30), cy))
+    if anim not in ("nessuna", ""):
+        ok = _tkf(0, 0) + _tkf(f(3 / 30) if anim != "dissolvenza" else f(9 / 30), 100)
+    return sk, ok, pp
+
+
+def short_layers(Ly, d, F, rate, flavor, cid):
+    """Tracce in più di uno short: sottotitoli (PNG), zoom (livello di regolazione) e titolo TikTok (PNG)."""
+    from xml.sax.saxutils import escape as _e
+    out = []
+
+    def still(fid, path, ln):
+        return (f'<file id="{fid}"><name>{_e(os.path.basename(path))}</name><pathurl>{_e(path_url(path))}</pathurl>{rate}'
+                f"<duration>{ln}</duration><media><video><samplecharacteristics>{rate}<width>{OUT_W}</width><height>{OUT_H}</height>"
+                "<anamorphic>FALSE</anamorphic><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></video></media></file>")
+    caps = Ly.get("caps") or []
+    if caps:
+        out.append("<track>")
+        last = 0
+        for i, cp in enumerate(caps):
+            a = max(last, F(cp["s"]))
+            b = min(d, max(a + 1, F(cp["e"])))
+            if b <= a:
+                continue
+            last = b
+            ln = b - a
+            sk, ok, pp = _anim_keys(cp.get("anim", "nessuna"), F, cp["cx"], cp["cy"], ln)
+            out.append(f'<clipitem id="sub{cid}_{i}"><name>SOTTOTITOLI</name><enabled>TRUE</enabled><duration>{ln}</duration>{rate}'
+                       f"<start>{a}</start><end>{b}</end><in>0</in><out>{ln}</out>" + still(f"sb{cid}_{i}", cp["png"], ln)
+                       + (_transform(cp["cx"], cp["cy"], 100, sk, ok, pp) if (sk or ok or pp) else "") + "</clipitem>")
+        out.append("</track>")
+    zs = Ly.get("zooms") or []
+    if zs and flavor == "filmcraft":
+        cx, cy = Ly.get("center") or (OUT_W / 2, OUT_H / 2)
+        out.append("<track>")
+        for i, z in enumerate(zs):
+            a, b = F(z["s"]), min(d, F(z["e"]))
+            if b - a < 2:
+                continue
+            ln = b - a
+            big = z["z"] * 100
+            tin = max(2, min(F(0.16), ln // 4))
+            hold = min(F(0.35), ln // 4)
+            keys = _tkf(0, 100) + _tkf(tin, big) + _tkf(tin + hold, big, True) + _tkf(ln, 100)
+            out.append(f'<generatoritem id="zm{cid}_{i}"><name>ZOOM JARVIS</name><enabled>TRUE</enabled><duration>{ln + 1}</duration>{rate}'
+                       f"<start>{a}</start><end>{b}</end><in>0</in><out>{ln}</out><effect><name>Livello di regolazione</name>"
+                       "<effectid>filmcraft:jarvis.adjustment</effectid><effectcategory>Matte</effectcategory><effecttype>generator</effecttype>"
+                       "<mediatype>video</mediatype></effect>" + _transform(cx, cy, big, keys, shutter=True) + "</generatoritem>")
+        out.append("</track>")
+    t = Ly.get("title")
+    if t:
+        a, b = F(t["s"]), min(d, F(t["e"]))
+        if b > a:
+            ln = b - a
+            sk, ok, pp = _anim_keys(t.get("anim", "pop"), F, t["cx"], t["cy"], ln)
+            out.append(f'<track><clipitem id="tit{cid}"><name>TITOLO TIKTOK</name><enabled>TRUE</enabled><duration>{ln}</duration>{rate}'
+                       f"<start>{a}</start><end>{b}</end><in>0</in><out>{ln}</out>" + still(f"ti{cid}", t["png"], ln)
+                       + (_transform(t["cx"], t["cy"], 100, sk, ok, pp) if (sk or ok or pp) else "") + "</clipitem></track>")
+    return "".join(out)
+
+
+def build_xml(clips, src, info, layout, rendered, out_xml, folder="Jarvis Clipper", light=None, layers=None, flavor="premiere"):
     """light = {id clip: (file, offset, durata)}: pezzo leggero della VOD (frame rate costante, keyframe
     frequenti) da usare al posto della VOD intera: la preview e l'export di FilmCraft vanno molto più fluidi."""
     from .media import edit_rate
@@ -120,6 +214,9 @@ def build_xml(clips, src, info, layout, rendered, out_xml, folder="Jarvis Clippe
             m = float(layout.get("margin", 0.05))
             fit = (OUT_W * (1 - 2 * m), cam_h * (1 - 2 * m), "contain") if bgmode else None
             x.append(vclip(f"c{c['id']}", "CAM", layer_filters(layout["cam"], cam_h / 2, fit)))
+        Ly = (layers or {}).get(c["id"])
+        if Ly:
+            x.append(short_layers(Ly, d, F, rate, flavor, c["id"]))
         rp = rendered.get(c["id"]) if rendered else None
         if rp:
             rf = f"r{c['id']}"

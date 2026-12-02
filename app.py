@@ -437,7 +437,30 @@ def job_export(pid, ids, do_render, to_filmcraft=False):
                     continue
                 os.replace(lp + ".part.mp4", lp)
             light[c["id"]] = (lp, off, ldur)
-    premiere.build_xml(sel, p["src_path"], p["info"], p["layout"], rendered, xml, folder=folder, light=light)
+    # zoom, sottotitoli e titolo come livelli separati (modificabili) nella sequenza
+    layers = {}
+    st = shortfx.settings(cfg())
+    ldir2 = os.path.join(out, "Livelli Jarvis", stamp)
+    for k, c in enumerate(sel):
+        if stopped(pid):
+            raise RuntimeError("Annullato")
+        fx = c.get("fx")
+        if not fx:
+            continue
+        set_job(pid, progress=k / len(sel), msg=f"Preparo titolo, sottotitoli e zoom a livelli {k + 1}/{len(sel)}…")
+        words = None
+        if fx.get("caps"):
+            try:
+                words = clip_words(pid, load(pid), c, trh)
+            except Exception as e:
+                set_job(pid, log=f"Sottotitoli della clip {c['id']} non fatti: {e}")
+        try:
+            layers[c["id"]] = shortfx.export_layers(c, fx, st, words, p["layout"], ldir2)
+        except Exception as e:
+            set_job(pid, log=f"Livelli della clip {c['id']} non fatti: {e}")
+    flavor = "filmcraft" if (to_filmcraft and filmcraft.has_cap("adjustment")) else "premiere"
+    premiere.build_xml(sel, p["src_path"], p["info"], p["layout"], rendered, xml, folder=folder, light=light,
+                       layers=layers, flavor=flavor)
     opened = False
     if to_filmcraft:
         impara.save_clips_proposal(p["src_path"], sel, light)
@@ -1004,8 +1027,35 @@ def clean_fx(fx, c):
         ts, te = float(t.get("s", c["start"])), float(t.get("e", c["end"]))
     except Exception:
         ts, te = c["start"], c["end"]
-    return {"zooms": zs, "caps": bool(fx.get("caps")),
-            "title": {"on": bool(t.get("on")), "text": str(t.get("text", ""))[:200], "s": round(ts, 2), "e": round(max(ts + 0.3, te), 2)}}
+    tt = {"on": bool(t.get("on")), "text": str(t.get("text", ""))[:200], "s": round(ts, 2), "e": round(max(ts + 0.3, te), 2)}
+    for k in ("anim", "style"):
+        if isinstance(t.get(k), str):
+            tt[k] = t[k][:20]
+    for k in ("size", "y"):
+        if isinstance(t.get(k), (int, float)):
+            tt[k] = float(t[k])
+    if isinstance(t.get("upper"), bool):
+        tt["upper"] = t["upper"]
+    return {"zooms": zs, "caps": bool(fx.get("caps")), "title": tt}
+
+
+@app.route("/api/project/<pid>/titlestyle", methods=["POST"])
+def api_titlestyle(pid):
+    """Lo stesso aspetto del titolo (animazione, stile, grandezza, altezza) su tutte le clip."""
+    look = (request.json or {}).get("look") or {}
+    with LOCK:
+        p = load(pid)
+        for c in p.get("clips", []):
+            fx = c.get("fx")
+            if not fx:
+                continue
+            t = fx.setdefault("title", {})
+            for k in ("anim", "style", "size", "y", "upper"):
+                if k in look:
+                    t[k] = look[k]
+        save(p)
+    queue_previews(pid, [c["id"] for c in p.get("clips", [])])
+    return jsonify({"ok": True})
 
 
 @app.route("/api/shortfx", methods=["GET", "POST"])
@@ -1027,6 +1077,8 @@ def api_shortfx():
     st = shortfx.settings(cfg())
     return jsonify({"set": st, "styles": [{"id": k, "name": v[0], "words": v[9]} for k, v in shortfx.STYLES.items()],
                     "anims": [{"id": a, "name": n} for a, n in shortfx.ANIMS],
+                    "title_anims": [{"id": a, "name": n} for a, n in shortfx.TITLE_ANIMS],
+                    "title_styles": [{"id": a, "name": n} for a, n in shortfx.TITLE_STYLES],
                     "font_ok": bool(shortfx.font_path(st.get("font") or "Provicali"))})
 
 

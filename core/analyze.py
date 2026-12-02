@@ -318,71 +318,87 @@ def analyze(path, info, layout, opts, progress, log, stop=lambda: False):
         cands = [int(np.argmax(signal))]
     log(f"{len(cands)} momenti candidati")
 
-    # 3) trascrizione dei candidati
-    tr = None
-    if opts.get("whisper", True):
-        progress(0.42, "Carico Whisper (la prima volta scarica il modello)…")
+    # 3) se a Gemini chiedi momenti precisi a parole, legge TUTTA la live (non solo i picchi di voce):
+    #    così trova anche le scene tranquille (una canzone, una foto, un cambio d'abito) e le prende intere
+    kept = None
+    want = (opts.get("clip_prompt") or "").strip()
+    if use_gem and want and opts.get("whisper", True):
         try:
-            tr = Transcriber(opts.get("model", "small"), opts.get("lang", "it"), log)
-            tr.load()
+            kept = content_clips(path, rs, dur, opts, cands, L, z, contrast, Mz, n, max_clips, min_len, max_len, progress, log, stop)
+        except RuntimeError as e:
+            if "Annullato" in str(e):
+                raise
+            log(f"Ricerca su tutta la live non riuscita ({str(e)[:160]}): uso i picchi")
+            kept = None
         except Exception as e:
-            log(f"Whisper non disponibile, vado solo con audio/gioco: {e}")
-            tr = None
-    beam = 5 if opts.get("model") in ("medium", "large-v3") else 1
-
-    clips = []
-    for k, p in enumerate(cands):
-        if stop():
-            raise RuntimeError("Annullato")
-        progress(0.45 + 0.45 * k / len(cands), f"Capisco cosa succede nel momento {k + 1}/{len(cands)}…")
-        # picco preciso
-        lo, hi = max(0, p - 4), min(n, p + 5)
-        p = lo + int(np.argmax(L[lo:hi]))
-        ws, we = max(0.0, p - 35.0), min(dur, p + 25.0)
-        segs = []
-        if tr:
+            log(f"Ricerca su tutta la live non riuscita ({str(e)[:160]}): uso i picchi")
+            kept = None
+    if kept is None:
+        # 3) trascrizione dei candidati
+        tr = None
+        if opts.get("whisper", True):
+            progress(0.42, "Carico Whisper (la prima volta scarica il modello)…")
             try:
-                segs = tr.transcribe(path, ws + rs, we - ws, beam)
-                from . import sidecar
-                sidecar.save(path, segs, ws + rs, we + rs)
-                for sg in segs:
-                    sg["s"] -= rs; sg["e"] -= rs
-                    for w in sg["words"]:
-                        w["s"] -= rs; w["e"] -= rs
+                tr = Transcriber(opts.get("model", "small"), opts.get("lang", "it"), log)
+                tr.load()
             except Exception as e:
-                log(f"Errore trascrizione a {media.tc(p)}: {e}")
-        pre, post = float(opts.get("pre", 14)), float(opts.get("post", 8))
-        st_t, en_t = p - pre, p + post
-        starts = [x["s"] for x in segs if p - 28 <= x["s"] <= p - 3]
-        ends = [x["e"] for x in segs if p + 2 <= x["e"] <= p + 22]
-        st = min(starts, key=lambda v: abs(v - st_t)) - 0.3 if starts else st_t
-        en = min(ends, key=lambda v: abs(v - en_t)) + 0.6 if ends else en_t
-        if en - st < min_len:
-            en = st + min_len
-        if en - st > max_len:
-            st = en - max_len
-        st, en = max(0.0, st), min(dur, en)
-        cl = score_clip(len(clips) + 1, p, st, en, segs, L, z, contrast, Mz, n, bool(tr))
-        cl["_win"] = (ws, we)
-        cl["_wwords"] = [w for sg in segs for w in sg["words"]]
-        clips.append(cl)
+                log(f"Whisper non disponibile, vado solo con audio/gioco: {e}")
+                tr = None
+        beam = 5 if opts.get("model") in ("medium", "large-v3") else 1
 
-    # 4) togli i doppioni e ordina
-    clips.sort(key=lambda c: -c["score"])
-    kept = []
-    for c in clips:
-        if all(min(c["end"], o["end"]) - max(c["start"], o["start"]) < 0.4 * (c["end"] - c["start"]) for o in kept):
-            kept.append(c)
-    if use_gem:
-        progress(0.92, "Gemini sceglie i momenti migliori…")
-        try:
-            from . import ai_clips
-            kept = ai_clips.pick(kept, opts, max_clips, min_len, max_len, dur, log)
-        except Exception as e:
-            log(f"Gemini non disponibile ({str(e)[:160]}): uso la scelta automatica")
+        clips = []
+        for k, p in enumerate(cands):
+            if stop():
+                raise RuntimeError("Annullato")
+            progress(0.45 + 0.45 * k / len(cands), f"Capisco cosa succede nel momento {k + 1}/{len(cands)}…")
+            # picco preciso
+            lo, hi = max(0, p - 4), min(n, p + 5)
+            p = lo + int(np.argmax(L[lo:hi]))
+            ws, we = max(0.0, p - 35.0), min(dur, p + 25.0)
+            segs = []
+            if tr:
+                try:
+                    segs = tr.transcribe(path, ws + rs, we - ws, beam)
+                    from . import sidecar
+                    sidecar.save(path, segs, ws + rs, we + rs)
+                    for sg in segs:
+                        sg["s"] -= rs; sg["e"] -= rs
+                        for w in sg["words"]:
+                            w["s"] -= rs; w["e"] -= rs
+                except Exception as e:
+                    log(f"Errore trascrizione a {media.tc(p)}: {e}")
+            pre, post = float(opts.get("pre", 14)), float(opts.get("post", 8))
+            st_t, en_t = p - pre, p + post
+            starts = [x["s"] for x in segs if p - 28 <= x["s"] <= p - 3]
+            ends = [x["e"] for x in segs if p + 2 <= x["e"] <= p + 22]
+            st = min(starts, key=lambda v: abs(v - st_t)) - 0.3 if starts else st_t
+            en = min(ends, key=lambda v: abs(v - en_t)) + 0.6 if ends else en_t
+            if en - st < min_len:
+                en = st + min_len
+            if en - st > max_len:
+                st = en - max_len
+            st, en = max(0.0, st), min(dur, en)
+            cl = score_clip(len(clips) + 1, p, st, en, segs, L, z, contrast, Mz, n, bool(tr))
+            cl["_win"] = (ws, we)
+            cl["_wwords"] = [w for sg in segs for w in sg["words"]]
+            clips.append(cl)
+
+        # 4) togli i doppioni e ordina
+        clips.sort(key=lambda c: -c["score"])
+        kept = []
+        for c in clips:
+            if all(min(c["end"], o["end"]) - max(c["start"], o["start"]) < 0.4 * (c["end"] - c["start"]) for o in kept):
+                kept.append(c)
+        if use_gem:
+            progress(0.92, "Gemini sceglie i momenti migliori…")
+            try:
+                from . import ai_clips
+                kept = ai_clips.pick(kept, opts, max_clips, min_len, max_len, dur, log)
+            except Exception as e:
+                log(f"Gemini non disponibile ({str(e)[:160]}): uso la scelta automatica")
+                kept = kept[:max_clips]
+        else:
             kept = kept[:max_clips]
-    else:
-        kept = kept[:max_clips]
     for c in kept:
         c.pop("_win", None); c.pop("_wwords", None)
 
@@ -404,6 +420,97 @@ def analyze(path, info, layout, opts, progress, log, stop=lambda: False):
             c["reasons"] = [dict(r, t=r["t"].replace(media.tc(c["peak"] - int(rs)), media.tc(c["peak"]))) for r in c["reasons"]]
     progress(1.0, "Fatto")
     return kept
+
+
+def full_transcript(path, rs, dur, opts, progress, log, stop):
+    """Segmenti parlati di tutta la parte scelta (tempi relativi a rs): dalla trascrizione salvata se c'è."""
+    from . import sidecar
+    try:
+        d = json.load(open(sidecar.path_for(path), encoding="utf-8"))
+        if any(a <= rs + 1 and b >= rs + dur - 1 for a, b in d.get("ranges", [])):
+            ws = [w for w in d.get("words", []) if rs <= w["s"] < rs + dur]
+            segs, cur = [], []
+            for w in ws:
+                if cur and (w["s"] - cur[-1]["e"] > 0.8 or len(cur) >= 18 or cur[-1]["w"].endswith((".", "?", "!"))):
+                    segs.append(cur); cur = []
+                cur.append(w)
+            if cur:
+                segs.append(cur)
+            log("Uso la trascrizione già fatta di tutta la live")
+            return [{"s": g[0]["s"] - rs, "e": g[-1]["e"] - rs, "text": " ".join(x["w"] for x in g),
+                     "words": [{"w": x["w"], "s": x["s"] - rs, "e": x["e"] - rs} for x in g]} for g in segs]
+    except Exception:
+        pass
+    progress(0.42, "Carico Whisper (la prima volta scarica il modello)…")
+    tr = Transcriber(opts.get("model", "small"), opts.get("lang", "it"), log)
+    tr.load()
+    out = []
+    step = 600.0
+    t = 0.0
+    while t < dur:
+        if stop():
+            raise RuntimeError("Annullato")
+        d = min(step, dur - t)
+        progress(0.45 + 0.4 * t / dur, f"Leggo tutta la live per trovare quello che chiedi… {media.tc(t)} / {media.tc(dur)}")
+        segs = tr.transcribe(path, rs + t, d, 1)
+        try:
+            from . import sidecar
+            sidecar.save(path, segs, rs + t, rs + t + d)
+        except Exception:
+            pass
+        for sg in segs:
+            sg["s"] -= rs; sg["e"] -= rs
+            for w in sg["words"]:
+                w["s"] -= rs; w["e"] -= rs
+        out += segs
+        t += d
+    return out
+
+
+def content_clips(path, rs, dur, opts, peaks, L, z, contrast, Mz, n, max_clips, min_len, max_len, progress, log, stop):
+    """Clip scelte da Gemini leggendo la trascrizione completa (più i picchi di voce come indizi)."""
+    from . import ai_clips
+    segs = full_transcript(path, rs, dur, opts, progress, log, stop)
+    if not segs:
+        raise RuntimeError("nessun parlato trascritto")
+    progress(0.88, "Gemini legge tutta la live e cerca i momenti che hai chiesto…")
+    marks = []
+    for p in peaks[:60]:
+        marks.append({"t": float(p), "z": round(float(z[min(p, n - 1)]), 1)})
+    picks = ai_clips.find(segs, marks, opts, max_clips, min_len, max_len, dur, log)
+    words = [w for sg in segs for w in sg["words"]]
+    out = []
+    for o in picks:
+        st, en = o["start"], o["end"]
+        # bordi sulle parole: poco prima della prima, poco dopo l'ultima
+        inside = [w for w in words if st - 0.3 <= w["s"] <= en + 0.3]
+        if inside:
+            st = max(0.0, min(st, inside[0]["s"]) - 0.15)
+            en = min(dur, max(en, inside[-1]["e"]) + 0.4)
+        if any(min(en, x["end"]) - max(st, x["start"]) > 0.4 * min(en - st, x["end"] - x["start"]) for x in out):
+            continue
+        a, b = int(st), max(int(st) + 1, min(n, int(en)))
+        p = a + int(np.argmax(L[a:b])) if b > a else a
+        cs = [sg for sg in segs if sg["e"] >= st - 1 and sg["s"] <= en + 1]
+        cl = score_clip(len(out) + 1, p, st, en, cs, L, z, contrast, Mz, n, True)
+        cl["score_regole"] = cl["score"]
+        cl["score"] = cl["score_ai"] = max(0, min(100, int(o.get("score", cl["score"]))))
+        cl["start"], cl["end"] = round(st, 2), round(en, 2)
+        cl["words"] = [w for w in words if st <= w["s"] <= en]
+        cl["transcript"] = " ".join(w["w"] for w in cl["words"])
+        if o.get("titolo"):
+            cl["title"] = o["titolo"]
+        cl["hook"] = o.get("hook", "")
+        if o.get("motivo"):
+            cl["reasons"].insert(0, {"t": "✨ " + o["motivo"], "p": 0})
+        if o.get("categoria"):
+            cl["reasons"].insert(0, {"t": "🎯 " + o["categoria"], "p": 0})
+        out.append(cl)
+    if not out:
+        raise RuntimeError("Gemini non ha trovato momenti")
+    out.sort(key=lambda c: c["start"])
+    log(f"Gemini ha trovato {len(out)} momenti leggendo tutta la live")
+    return out
 
 
 def score_clip(cid, p, st, en, segs, L, z, contrast, Mz, n, has_tr):

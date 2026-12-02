@@ -18,6 +18,7 @@ from . import media, render as vrender
 DEFAULTS = {
     "zoom_on": True, "zoom": 1.3, "zoom_len": 2.4,
     "title_on": True, "title_size": 82, "title_y": None, "title_upper": False, "title_zoom": False, "title_len": 4.0,
+    "title_anim": "pop", "title_style": "classico",
     "caps_on": True, "style": "jarvis", "font": "Provicali", "words": 0, "upper": None, "anim": "pop",
     "cap_y": 0.66, "cap_size": 100, "censor": True, "tilt": False,
 }
@@ -85,9 +86,34 @@ def auto_zooms(c, half, st):
     return out
 
 
+def clean_title(t):
+    """Titolo da mettere sul video: senza hashtag, senza la coda "| parole chiave", non troppo lungo."""
+    import re
+    t = (t or "").split(" | ")[0].split("|")[0]
+    t = re.sub(r"#\w+", "", t)
+    t = re.sub(r"\s+", " ", t).strip(" -–·,")
+    if len(t) > 70:
+        cut = t[:70].rsplit(" ", 1)[0]
+        t = (cut or t[:70]).rstrip(" ,.;:-") + "…"
+    return t
+
+
+TITLE_ANIMS = [("pop", "Pop"), ("rimbalzo", "Cade e rimbalza"), ("scivola_giu", "Scende dall'alto"),
+               ("scivola_su", "Sale dal basso"), ("zoom", "Zoom indietro"), ("dissolvenza", "Dissolvenza"), ("nessuna", "Nessuna")]
+TITLE_STYLES = [("classico", "Bianco con bordo nero"), ("giallo", "Giallo con bordo nero"), ("rosso", "Rosso con bordo bianco"),
+                ("box", "Riquadro bianco, testo nero"), ("box_nero", "Riquadro nero, testo bianco")]
+
+
+def title_look(tt, st):
+    """Aspetto del titolo di una clip: quello suo se l'hai cambiato, se no quello di tutte le clip."""
+    g = lambda k, dk: tt.get(k) if tt.get(k) is not None else st.get(dk)
+    return {"anim": g("anim", "title_anim") or "pop", "style": g("style", "title_style") or "classico",
+            "size": float(g("size", "title_size") or 82), "y": g("y", "title_y"), "upper": bool(g("upper", "title_upper"))}
+
+
 def default_fx(c, half, st):
     a, b = float(c["start"]), float(c["end"])
-    text = (c.get("hook") or c.get("title") or "").strip()
+    text = clean_title(c.get("hook") or c.get("title") or "")
     if text.startswith("Momento a "):
         text = ""
     return {"zooms": auto_zooms(c, half, st) if st["zoom_on"] else [],
@@ -281,8 +307,8 @@ def caption_pieces(words, st, W, H, a, b):
     return out
 
 
-def _sprite(parts, k, col, st, W, H, font_cache):
-    """Disegna un sottotitolo: immagine RGBA premoltiplicata (numpy) + centro."""
+def _sprite(parts, k, col, st, W, H, font_cache, pil=False):
+    """Disegna un sottotitolo: immagine RGBA premoltiplicata (numpy) + centro (o l'immagine PIL se pil=True)."""
     from PIL import Image, ImageDraw, ImageFilter
     sty = STYLES.get(st["style"], STYLES["jarvis"])
     size = int(min(W, H) * 0.085 * float(st.get("cap_size", 100)) / 100.0)
@@ -342,6 +368,8 @@ def _sprite(parts, k, col, st, W, H, font_cache):
         off = int(size * 0.06)
         img.alpha_composite(sh, (off, off))
     img.alpha_composite(txt)
+    if pil:
+        return img
     return _premul(img), (iw / 2.0, ih / 2.0)
 
 
@@ -429,24 +457,29 @@ def _zoom_frame(frame, z, cx, cy):
 
 
 # ------------------------------------------------------------------ titolo
-def title_sprite(tt, st, layout, W, H):
-    """PNG del titolo TikTok (testo bianco, bordo nero, emoji iPhone) -> (sprite premoltiplicato, centro, posizione)."""
+def title_image(tt, st, layout, W, H):
+    """Titolo TikTok (emoji iPhone) come immagine RGBA a tutto schermo (PIL), con lo stile della clip."""
     import tempfile
-    from PIL import Image
+    from PIL import Image, ImageDraw
     from . import titles
     try:
         titles.ensure_emoji()
     except Exception:
         pass
-    y = st.get("title_y")
+    lk = title_look(tt, st)
+    y = lk["y"]
     if y is None:
         cam_h, _ = vrender.heights(layout or {}, 1920)
         y = (cam_h / 1920.0) if cam_h else 0.2
+    sty = lk["style"]
+    fill, scol, stroke = {"giallo": ("#ffde00", "#000000", 11), "rosso": ("#ff2e38", "#ffffff", 11),
+                          "box": ("#000000", "#000000", 0), "box_nero": ("#ffffff", "#000000", 0)}.get(sty, ("#ffffff", "#000000", 11))
     fd, tmp = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     try:
-        titles.render({"text": tt.get("text", ""), "w": W, "h": H, "size": st.get("title_size", 82),
-                       "y": float(y), "upper": bool(st.get("title_upper")), "stroke": 11}, tmp)
+        titles.render({"text": clean_title(tt.get("text", "")) if "#" in tt.get("text", "") else tt.get("text", ""),
+                       "w": W, "h": H, "size": lk["size"], "y": float(y), "upper": lk["upper"], "stroke": stroke,
+                       "fill": fill, "stroke_color": scol, "shadow": not sty.startswith("box")}, tmp)
         img = Image.open(tmp).convert("RGBA")
         img.load()
     finally:
@@ -457,21 +490,53 @@ def title_sprite(tt, st, layout, W, H):
     bb = img.getbbox()
     if not bb:
         return None
+    if sty.startswith("box"):
+        pad = int(lk["size"] * W / 1080 * 0.35)
+        bg = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        ImageDraw.Draw(bg).rounded_rectangle((bb[0] - pad, bb[1] - pad * 0.6, bb[2] + pad, bb[3] + pad * 0.6), radius=int(pad * 0.8),
+                                             fill=(255, 255, 255, 255) if sty == "box" else (0, 0, 0, 235))
+        bg.alpha_composite(img)
+        img = bg
+    return img
+
+
+def title_sprite(tt, st, layout, W, H):
+    """-> (sprite premoltiplicato, centro, posizione) del titolo."""
+    img = title_image(tt, st, layout, W, H)
+    if img is None:
+        return None
+    bb = img.getbbox()
     crop = img.crop(bb)
     c = (crop.width / 2.0, crop.height / 2.0)
     return _premul(crop), c, ((bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0)
 
 
-def title_anim(u, left):
-    """Pop all'entrata, piccolo rimpicciolimento in uscita."""
+def title_anim(u, left, anim="pop", H=1920):
+    """-> (scala, opacità, spostamento y in pixel) del titolo, u secondi dopo che compare."""
     f = u * 30.0
-    sc = _keys([(0, .5, "O"), (4, 1.08, "S"), (7, .98, "S"), (9, 1.0, "L")], f)
-    op = _keys([(0, 0, "O"), (2, 1, "L")], f)
-    if left < 0.12:
+    sc, op, dy = 1.0, 1.0, 0.0
+    if anim == "pop":
+        sc = _keys([(0, .5, "O"), (4, 1.08, "S"), (7, .98, "S"), (9, 1.0, "L")], f)
+        op = _keys([(0, 0, "O"), (2, 1, "L")], f)
+    elif anim == "rimbalzo":
+        dy = _keys([(0, -0.25, "O"), (6, 0.02, "S"), (9, -0.012, "S"), (12, 0, "L")], f) * H
+        op = _keys([(0, 0, "O"), (3, 1, "L")], f)
+    elif anim == "scivola_giu":
+        dy = _keys([(0, -0.08, "O"), (8, 0, "L")], f) * H
+        op = _keys([(0, 0, "O"), (6, 1, "L")], f)
+    elif anim == "scivola_su":
+        dy = _keys([(0, 0.08, "O"), (8, 0, "L")], f) * H
+        op = _keys([(0, 0, "O"), (6, 1, "L")], f)
+    elif anim == "zoom":
+        sc = _keys([(0, 1.35, "O"), (8, 1.0, "L")], f)
+        op = _keys([(0, 0, "O"), (6, 1, "L")], f)
+    elif anim == "dissolvenza":
+        op = _keys([(0, 0, "S"), (9, 1, "L")], f)
+    if left < 0.12 and anim != "nessuna":
         k = max(0.0, left / 0.12)
         op *= k
         sc *= 0.9 + 0.1 * k
-    return sc, op
+    return sc, op, dy
 
 
 # ------------------------------------------------------------------ render
@@ -527,6 +592,7 @@ def render(path, info, layout, start, end, out, fx, st, words=None, preview=Fals
     tt = fx.get("title") or {}
     tspr = title_sprite(tt, st, layout, W, H) if (tt.get("on") and tt.get("text", "").strip()) else None
     ts, te = float(tt.get("s", start)), float(tt.get("e", end))
+    tanim = title_look(tt, st)["anim"]
     tz = bool(st.get("title_zoom"))
     sub = 4 if preview else 6
     pi = 0
@@ -570,8 +636,8 @@ def render(path, info, layout, start, end, out, fx, st, words=None, preview=Fals
 
             def overlay_title(img):
                 if tspr and ts <= t < te:
-                    sc, op = title_anim(t - ts, te - t)
-                    _blend(img, tspr[0], tspr[1], tspr[2], sc, 0.0, op)
+                    sc, op, dy = title_anim(t - ts, te - t, tanim, H)
+                    _blend(img, tspr[0], tspr[1], (tspr[2][0], tspr[2][1] + dy), sc, 0.0, op)
 
             if pieces:
                 overlay_caps(fr)
@@ -610,3 +676,48 @@ def render(path, info, layout, start, end, out, fx, st, words=None, preview=Fals
     if rc != 0 or not os.path.exists(out):
         raise RuntimeError("Render dello short fallito: " + (msg[-500:] or str(err)))
     return out
+
+
+# ------------------------------------------------------------------ livelli separati (FilmCraft / Premiere)
+def export_layers(c, fx, st, words, layout, outdir):
+    """Sottotitoli e titolo come PNG a tutto schermo (uno per pezzo) + dati degli zoom, per metterli su tracce
+    separate nella sequenza: video → sottotitoli → livello di regolazione dello zoom → titolo.
+    Tempi in secondi dall'inizio della clip."""
+    from PIL import Image
+    W, H = vrender.OUT_W, vrender.OUT_H
+    a, b = float(c["start"]), float(c["end"])
+    os.makedirs(outdir, exist_ok=True)
+    res = {"caps": [], "title": None, "zooms": [], "center": cam_center(layout, W, H)}
+    if fx.get("caps") and words:
+        pieces = caption_pieces(words, st, W, H, a, b)
+        fcache = {}
+        cx, cy = W * 0.5, H * float(st.get("cap_y", 0.66))
+        anim = st.get("anim") or "pop"
+        g0 = a
+        for i, (s0, e0, parts, k, col, ent) in enumerate(pieces):
+            img = _sprite(parts, k, col, st, W, H, fcache, pil=True)
+            full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            full.alpha_composite(img, (int(round(cx - img.width / 2)), int(round(cy - img.height / 2))))
+            fp = os.path.join(outdir, f"sub_{c['id']:02d}_{i:03d}.png")
+            full.save(fp, compress_level=3)
+            if ent:
+                g0 = s0
+            res["caps"].append({"s": round(s0 - a, 3), "e": round(e0 - a, 3), "png": fp, "cx": cx, "cy": cy,
+                                "anim": anim if ent else "nessuna"})
+    tt = fx.get("title") or {}
+    if tt.get("on") and (tt.get("text") or "").strip():
+        img = title_image(tt, st, layout, W, H)
+        if img is not None:
+            bb = img.getbbox()
+            fp = os.path.join(outdir, f"titolo_{c['id']:02d}.png")
+            img.save(fp, compress_level=3)
+            ts, te = max(a, float(tt.get("s", a))), min(b, float(tt.get("e", b)))
+            if te > ts:
+                res["title"] = {"s": round(ts - a, 3), "e": round(te - a, 3), "png": fp, "cx": (bb[0] + bb[2]) / 2, "cy": (bb[1] + bb[3]) / 2,
+                                "anim": title_look(tt, st)["anim"]}
+    for z in fx.get("zooms") or []:
+        zs, ze = max(a, float(z["s"])), min(b, float(z["e"]))
+        if ze - zs > 0.2:
+            res["zooms"].append({"s": round(zs - a, 3), "e": round(ze - a, 3), "z": float(z.get("z", 1.3)),
+                                 "full": round(float(z["e"]) - float(z["s"]), 3), "off": round(zs - float(z["s"]), 3)})
+    return res
