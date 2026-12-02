@@ -296,10 +296,10 @@ index 44399e4..f4606e8 100644
      v.extend(crate::remix::commands());
 diff --git a/crates/engine/src/jarvis.rs b/crates/engine/src/jarvis.rs
 new file mode 100644
-index 0000000..0e2cd2e
+index 0000000..b900f2f
 --- /dev/null
 +++ b/crates/engine/src/jarvis.rs
-@@ -0,0 +1,2562 @@
+@@ -0,0 +1,2819 @@
 +//! Jarvis Composer: sottotitoli animati stile AutoCut, preset di transizioni ed effetti sulle clip
 +//! (FilmCraft Jarvis, build di JarvisClipper). Comandi `jarvis.*`.
 +
@@ -1323,6 +1323,7 @@ index 0000000..0e2cd2e
 +        spec("jarvis.makeShort", "Jarvis: Trasforma in short", r#"{"layout":{"cam":{x,y,w,h}?,"game":{x,y,w,h},"split":f?,"margin":f?},"bg":"game|cam|none"?}"#, make_short),
 +        spec("jarvis.animate", "Jarvis: Animazione entrata/uscita", r#"{"in":str?,"out":str?,"framesIn":n?,"framesOut":n?,"sfx":bool?,"sfxGain":f?}"#, clip_animate),
 +        spec("jarvis.placeStems", "Jarvis: Voce e musica separate", r#"{"items":[{"clip":id,"voice":str,"music":str}]}"#, place_stems),
++        spec("jarvis.placeTracked", "Jarvis: Effetti AI sugli oggetti", r#"{"start":seconds,"name":str?,"layers":[{"kind":"path|rect|text","start":s,"end":s,"keys":[{"t":s,"pos":[x,y],"pts":[[x,y]]?,"size":[w,h]?}],...}],"sfx":[{"t":s,"kind":"pop|boom|swoosh|glitch|transition"}]}"#, place_tracked),
 +        spec("jarvis.clipFx", "Jarvis: Effetto clip", r#"{"preset":"punch|zoom_in|zoom_out|shake","amount":f?}"#, clip_fx),
 +    ]
 +}
@@ -2862,6 +2863,262 @@ index 0000000..0e2cd2e
 +    let _ = s.execute("sequence.open", json!({"item": seq.0}));
 +    Ok(json!({"sequence": seq.0, "clips": n, "source": lay["source"]}))
 +}
++
++// ---------------------------------------------------------------- effetti AI sugli oggetti
++// Jarvis Clipper (`--fc-track job out`) guarda la clip con Gemini, segue gli oggetti e restituisce
++// livelli già pronti: forme che seguono il contorno, mirini con etichetta, scritte "+1" e suoni.
++// Qui diventano una clip grafica (livelli modificabili) su una traccia nuova sopra le altre.
++
++pub const TRACKFX_TRACK: &str = "Effetti AI Jarvis";
++
++/// La clip video su cui lavorare (la prima selezionata con un file), con la matrice di Movimento
++/// (pixel della sorgente -> pixel della sequenza) all'inizio della clip.
++pub struct TrackTarget {
++    pub clip: ClipId,
++    pub path: String,
++    pub src: (f64, f64),
++    pub src_in: f64,
++    pub dur: f64,
++    pub start: f64,
++    pub m: [f64; 6],
++    pub seq: (f64, f64),
++}
++
++pub fn track_target(s: &Session) -> Option<TrackTarget> {
++    let q = s.active_sequence()?;
++    let mut best: Option<&filmcraft_project::TrackItem> = None;
++    for t in &q.video_tracks {
++        for it in &t.items {
++            if s.state.selection.contains(&it.id) && best.is_none_or(|b| it.start < b.start) {
++                let ok = s.project.resolve_media(it.item).is_some_and(|(_, m, _)| matches!(m.media, filmcraft_project::MediaRef::File { .. }) && m.info.video.is_some());
++                if ok {
++                    best = Some(it);
++                }
++            }
++        }
++    }
++    let it = best?;
++    let (_, m, _) = s.project.resolve_media(it.item)?;
++    let filmcraft_project::MediaRef::File { path } = &m.media else { return None };
++    let v = m.info.video.as_ref()?;
++    let a = filmcraft_render::motion_matrix(q, it, (v.width, v.height), Some(v.par), it.source_in);
++    Some(TrackTarget {
++        clip: it.id,
++        path: path.clone(),
++        src: (v.width as f64, v.height as f64),
++        src_in: it.source_in.seconds(),
++        dur: it.duration.seconds() * it.speed.abs().max(0.01),
++        start: it.start.seconds(),
++        m: [a.a, a.b, a.c, a.d, a.e, a.f],
++        seq: (q.settings.width as f64, q.settings.height as f64),
++    })
++}
++
++fn jcolor(v: &Value, def: [f32; 4]) -> [f32; 4] {
++    v.as_array().filter(|a| a.len() >= 3).map(|a| {
++        let g = |i: usize, d: f32| a.get(i).and_then(Value::as_f64).map(|x| x as f32).unwrap_or(d);
++        [g(0, def[0]), g(1, def[1]), g(2, def[2]), g(3, 1.0)]
++    }).unwrap_or(def)
++}
++
++fn jvec(v: &Value) -> Option<Vec2> {
++    let a = v.as_array()?;
++    Some(Vec2::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?))
++}
++
++/// Opacità a scatti: spento prima di `start` e dopo `end`, i lampeggi dentro (se ci sono).
++fn on_off(e: &mut filmcraft_project::EffectInstance, start: f64, end: f64, flashes: &[(f64, f64)], fade_out: f64) {
++    let tk = Tick::from_seconds_f64;
++    let mut p = Param::new(ParamValue::Float(100.0));
++    let mut ks: Vec<(f64, f64)> = Vec::new();
++    if start > 0.0005 {
++        ks.push((0.0, 0.0));
++    }
++    if flashes.is_empty() {
++        ks.push((start, 100.0));
++    } else {
++        ks.extend(flashes.iter().copied());
++    }
++    if fade_out > 0.0 {
++        ks.push(((end - fade_out).max(start), 100.0));
++    }
++    ks.push((end, 0.0));
++    for (t, v) in &ks {
++        p.put_keyframe(tk(t.max(0.0)), ParamValue::Float(*v));
++    }
++    for k in &mut p.keyframes {
++        k.interp = if fade_out > 0.0 { Interpolation::Linear } else { Interpolation::Hold };
++    }
++    e.params.insert("opacity".into(), p);
++}
++
++fn place_tracked(s: &mut Session, p: &Value) -> Result<Value> {
++    use filmcraft_project::graphic::new_shape_layer;
++    let cmd = "jarvis.placeTracked";
++    let base = f64_p(p, "start").unwrap_or(0.0);
++    let layers = p["layers"].as_array().cloned().unwrap_or_default();
++    let sfx = p["sfx"].as_array().cloned().unwrap_or_default();
++    if layers.is_empty() && sfx.is_empty() {
++        return Err(bad(cmd, "niente da mettere"));
++    }
++    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
++    let (w, h, rate) = {
++        let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
++        (q.settings.width, q.settings.height, q.settings.frame_rate)
++    };
++    let f = |l: &Value, k: &str| l[k].as_f64().unwrap_or(0.0);
++    let t0 = layers.iter().map(|l| f(l, "start")).fold(f64::INFINITY, f64::min);
++    let t1 = layers.iter().map(|l| f(l, "end")).fold(f64::NEG_INFINITY, f64::max);
++    let tk = Tick::from_seconds_f64;
++    let font = pick_font(DEFAULT_FONT, style("jarvis"));
++    let mut n_layers = 0usize;
++    if !layers.is_empty() && t1 > t0 {
++        let name = str_p(p, "name").unwrap_or("Effetti AI").to_string();
++        n_layers = s.edit("Effetti AI Jarvis", |pr, _st| {
++            let src = crate::graphics::graphic_source(pr, w, h, rate);
++            let a = rate.snap(tk(base + t0));
++            let b = rate.snap(tk(base + t1)).max(a + rate.frame_duration());
++            let mut ti = pr.make_track_item(src, TrackKind::Video, a, TimeRange::new(Tick::ZERO, b - a), rate).ok_or_else(|| bad(cmd, "non riesco a creare la grafica"))?;
++            ti.name = name.clone();
++            let mut count = 0;
++            for l in &layers {
++                let keys = l["keys"].as_array().cloned().unwrap_or_default();
++                let Some(k0) = keys.first() else { continue };
++                let Some(pos0) = jvec(&k0["pos"]) else { continue };
++                let (ls, le) = (f(l, "start") - t0, f(l, "end") - t0);
++                let rel = |k: &Value| tk((k["t"].as_f64().unwrap_or(0.0) - t0).max(0.0));
++                let kind = l["kind"].as_str().unwrap_or("");
++                let stroke = jcolor(&l["stroke"], [1.0, 0.2, 0.2, 1.0]);
++                let sw = f(l, "stroke_w").max(1.0);
++                let mut pos = Param::new(ParamValue::Vec2(pos0));
++                for k in &keys {
++                    if let Some(v) = jvec(&k["pos"]) {
++                        pos.put_keyframe(rel(k), ParamValue::Vec2(v));
++                    }
++                }
++                let flashes: Vec<(f64, f64)> = l["opacity"].as_array().map(|a| a.iter().map(|o| (f(o, "t") - t0, f(o, "v"))).collect()).unwrap_or_default();
++                let lname = l["name"].as_str().unwrap_or("Effetto").to_string();
++                match kind {
++                    "path" => {
++                        let pts = |k: &Value| -> Vec<[f32; 2]> { k["pts"].as_array().map(|a| a.iter().filter_map(|q| jvec(q).map(|v| [v.x as f32, v.y as f32])).collect()).unwrap_or_default() };
++                        let first = pts(k0);
++                        if first.len() < 3 {
++                            continue;
++                        }
++                        let mut e = new_shape_layer(3, pos0, Vec2::new(100.0, 100.0), first);
++                        setp(&mut e, "name", ParamValue::Text(lname));
++                        setp(&mut e, "fill_color", color(jcolor(&l["fill"], [1.0, 0.16, 0.16, 0.55])));
++                        setp(&mut e, "stroke", ParamValue::Bool(true));
++                        setp(&mut e, "stroke_color", color(stroke));
++                        setp(&mut e, "stroke_width", ParamValue::Float(sw));
++                        setp(&mut e, "stroke_type", ParamValue::Choice(1));
++                        let mut pp = Param::new(ParamValue::Curve(Vec::new()));
++                        for k in &keys {
++                            let v = pts(k);
++                            if v.len() >= 3 {
++                                pp.put_keyframe(rel(k), ParamValue::Curve(v));
++                            }
++                        }
++                        e.params.insert("points".into(), pp);
++                        e.params.insert("position".into(), pos);
++                        on_off(&mut e, ls, le, &flashes, 0.0);
++                        ti.effects.push(e);
++                        count += 1;
++                    }
++                    "rect" => {
++                        let size0 = jvec(&k0["size"]).unwrap_or(Vec2::new(200.0, 200.0));
++                        let mut e = new_shape_layer(0, pos0, size0, Vec::new());
++                        setp(&mut e, "name", ParamValue::Text(lname.clone()));
++                        setp(&mut e, "fill", ParamValue::Bool(false));
++                        setp(&mut e, "stroke", ParamValue::Bool(true));
++                        setp(&mut e, "stroke_color", color(stroke));
++                        setp(&mut e, "stroke_width", ParamValue::Float(sw));
++                        setp(&mut e, "stroke_type", ParamValue::Choice(1));
++                        setp(&mut e, "corner_radius", ParamValue::Float(10.0));
++                        let mut sz = Param::new(ParamValue::Vec2(size0));
++                        let mut lp = Param::new(ParamValue::Vec2(Vec2::new(pos0.x, pos0.y - size0.y / 2.0 - 34.0)));
++                        for k in &keys {
++                            if let (Some(v), Some(c)) = (jvec(&k["size"]), jvec(&k["pos"])) {
++                                sz.put_keyframe(rel(k), ParamValue::Vec2(v));
++                                lp.put_keyframe(rel(k), ParamValue::Vec2(Vec2::new(c.x, c.y - v.y / 2.0 - 34.0)));
++                            }
++                        }
++                        e.params.insert("size".into(), sz);
++                        e.params.insert("position".into(), pos);
++                        on_off(&mut e, ls, le, &[], 0.0);
++                        ti.effects.push(e);
++                        count += 1;
++                        let label = l["label"].as_str().unwrap_or("").trim().to_string();
++                        if !label.is_empty() {
++                            let mut t = new_text_layer(&label, pos0, (h as f64 * 0.04).clamp(28.0, 90.0));
++                            setp(&mut t, "name", ParamValue::Text(format!("{lname} (scritta)")));
++                            setp(&mut t, "font", ParamValue::Text(font.0.clone()));
++                            setp(&mut t, "font_style", ParamValue::Text(font.1.clone()));
++                            setp(&mut t, "align", ParamValue::Choice(1));
++                            setp(&mut t, "fill_color", color(stroke));
++                            setp(&mut t, "stroke", ParamValue::Bool(true));
++                            setp(&mut t, "stroke_color", color([0.0, 0.0, 0.0, 1.0]));
++                            setp(&mut t, "stroke_width", ParamValue::Float(6.0));
++                            t.params.insert("position".into(), lp);
++                            on_off(&mut t, ls, le, &[], 0.0);
++                            filmcraft_project::resolve_auto_points(&mut t, (w, h), (w, h));
++                            ti.effects.push(t);
++                            count += 1;
++                        }
++                    }
++                    "text" => {
++                        let size = f(l, "size").max(20.0);
++                        let mut e = new_text_layer(l["text"].as_str().unwrap_or("+1"), pos0, size);
++                        setp(&mut e, "name", ParamValue::Text(lname));
++                        setp(&mut e, "font", ParamValue::Text(font.0.clone()));
++                        setp(&mut e, "font_style", ParamValue::Text(font.1.clone()));
++                        setp(&mut e, "align", ParamValue::Choice(1));
++                        setp(&mut e, "fill_color", color(jcolor(&l["fill"], [1.0, 1.0, 1.0, 1.0])));
++                        setp(&mut e, "stroke", ParamValue::Bool(true));
++                        setp(&mut e, "stroke_color", color(jcolor(&l["stroke"], [0.0, 0.0, 0.0, 1.0])));
++                        setp(&mut e, "stroke_width", ParamValue::Float(sw));
++                        setp(&mut e, "shadow", ParamValue::Bool(true));
++                        setp(&mut e, "shadow_opacity", ParamValue::Float(60.0));
++                        e.params.insert("position".into(), pos);
++                        if l["pop"].as_bool().unwrap_or(false) {
++                            let mut sc = Param::new(ParamValue::Float(100.0));
++                            for (dt, v) in [(0.0, 0.0), (0.12, 125.0), (0.22, 95.0), (0.3, 100.0)] {
++                                sc.put_keyframe(tk(ls + dt), ParamValue::Float(v));
++                            }
++                            e.params.insert("scale".into(), sc);
++                        }
++                        on_off(&mut e, ls, le, &[], 0.18);
++                        filmcraft_project::resolve_auto_points(&mut e, (w, h), (w, h));
++                        ti.effects.push(e);
++                        count += 1;
++                    }
++                    _ => {}
++                }
++            }
++            if count == 0 {
++                return Err(bad(cmd, "nessun livello valido"));
++            }
++            ensure_layer_uids(&mut ti.effects);
++            let tid = TrackId(pr.alloc_id());
++            let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
++            let k = q.video_tracks.iter().filter(|t| t.name.starts_with(TRACKFX_TRACK)).count();
++            let mut t = Track::new(tid, TrackKind::Video, if k == 0 { TRACKFX_TRACK.to_string() } else { format!("{TRACKFX_TRACK} {}", k + 1) });
++            t.items.push(ti);
++            q.video_tracks.push(t);
++            q.check().map_err(EngineError::Other)?;
++            Ok(count)
++        })?;
++    }
++    let mut sounds = Vec::new();
++    for (i, x) in sfx.iter().enumerate() {
++        let kind = x["kind"].as_str().unwrap_or("pop");
++        if let Some(path) = pick_sfx(kind, i) {
++            sounds.push((path, rate.snap(tk(base + f(x, "t")))));
++        }
++    }
++    let n_sfx = if sounds.is_empty() { 0 } else { place_sfx(s, sounds, -4.0)? };
++    Ok(json!({"layers": n_layers, "sfx": n_sfx}))
++}
 diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
 index cead3c7..3d04cce 100644
 --- a/crates/engine/src/lib.rs
@@ -3964,10 +4221,10 @@ index 0000000..82badfb
 +}
 diff --git a/crates/ui-egui/src/jarvis_audio.rs b/crates/ui-egui/src/jarvis_audio.rs
 new file mode 100644
-index 0000000..2060899
+index 0000000..af52c96
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_audio.rs
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,339 @@
 +//! Jarvis: musica sotto la voce.
 +//! - "Abbassa la musica quando parlo": le clip selezionate diventano Musica con il ducking di
 +//!   Essential Sound contro tutto il resto (la voce), e si generano i keyframe del volume.
@@ -3986,9 +4243,9 @@ index 0000000..2060899
 +
 +pub(crate) struct SepRun {
 +    /// "separa" o "proxy"
-+    kind: &'static str,
++    pub(crate) kind: &'static str,
 +    /// dati in più per quando finisce (es. lo sfondo scelto per lo short)
-+    extra: Value,
++    pub(crate) extra: Value,
 +    res: Res,
 +    prog_file: std::path::PathBuf,
 +    pub(crate) msg: String,
@@ -4128,12 +4385,16 @@ index 0000000..2060899
 +    let v = match r {
 +        Ok(v) => v,
 +        Err(e) => {
-+            app.ui.status = format!("⚠ {}: {e}", if kind == "proxy" { "Proxy" } else { "Separazione" });
++            app.ui.status = format!("⚠ {}: {e}", match kind { "proxy" => "Proxy", "track" => "Effetti AI", "short" => "Short", _ => "Separazione" });
 +            return;
 +        }
 +    };
 +    if kind == "proxy" {
 +        proxies_done(app, &v);
++        return;
++    }
++    if kind == "track" {
++        crate::jarvis_track::done(app, &v, &extra);
 +        return;
 +    }
 +    if kind == "short" {
@@ -4184,7 +4445,7 @@ index 0000000..2060899
 +// ---------------------------------------------------------------- preview fluida (proxy di Jarvis)
 +
 +/// Lancia Jarvis Clipper con `flag job out` in un thread; il risultato arriva in `poll`.
-+fn spawn_jarvis(app: &mut FilmcraftApp, ctx: &egui::Context, kind: &'static str, flag: &str, job_v: Value, msg: &str) -> bool {
++pub(crate) fn spawn_jarvis(app: &mut FilmcraftApp, ctx: &egui::Context, kind: &'static str, flag: &str, job_v: Value, msg: &str) -> bool {
 +    let Some(exe) = filmcraft_engine::jarvis::jarvis_exe() else {
 +        app.ui.status = "⚠ Serve Jarvis Clipper installato e aggiornato".into();
 +        return false;
@@ -5073,12 +5334,134 @@ index 0000000..9c8196e
 +    }
 +    run
 +}
+diff --git a/crates/ui-egui/src/jarvis_track.rs b/crates/ui-egui/src/jarvis_track.rs
+new file mode 100644
+index 0000000..bdbf5a3
+--- /dev/null
++++ b/crates/ui-egui/src/jarvis_track.rs
+@@ -0,0 +1,116 @@
++//! Jarvis: effetti AI sugli oggetti (come il "vibe editing" di Fosia).
++//! Scrivi cosa vuoi sulla clip selezionata; Jarvis Clipper (`--fc-track job out`) la guarda con
++//! Gemini, segue gli oggetti fotogramma per fotogramma e restituisce i livelli, che diventano una
++//! clip grafica modificabile su "Effetti AI Jarvis" (più i suoni su "SFX Jarvis").
++
++use serde_json::{Value, json};
++
++use crate::FilmcraftApp;
++
++const ESEMPI: &[&str] = &[
++    "Evidenzia i cristalli dell'End in rosso e falli lampeggiare uno alla volta",
++    "Metti +1 sopra ogni anguria quando la prendo",
++    "Mirino verde con scritto ENDER sul drago",
++    "Evidenzia il creeper in verde e aggiungi un boom",
++    "Mirino con scritto BERSAGLIO sul giocatore",
++];
++
++pub(crate) fn start(app: &mut FilmcraftApp, ctx: &egui::Context) {
++    if app.jarvis_ui.sep.is_some() {
++        return;
++    }
++    let prompt = app.jarvis_ui.track_prompt.trim().to_string();
++    if prompt.is_empty() {
++        app.ui.status = "⚠ Scrivi cosa vuoi fare (es. «evidenzia i cristalli e falli lampeggiare»)".into();
++        return;
++    }
++    let Some(t) = filmcraft_engine::jarvis::track_target(&app.session) else {
++        app.ui.status = "⚠ Seleziona nella timeline la clip video su cui fare l'effetto".into();
++        return;
++    };
++    let job = json!({
++        "path": t.path, "start": t.src_in, "dur": t.dur, "w": t.src.0, "h": t.src.1,
++        "seq_w": t.seq.0, "seq_h": t.seq.1, "m": t.m, "prompt": prompt,
++    });
++    if crate::jarvis_audio::spawn_jarvis(app, ctx, "track", "--fc-track", job, "🎯 Jarvis guarda la clip e cerca gli oggetti…")
++        && let Some(r) = app.jarvis_ui.sep.as_mut()
++    {
++        r.extra = json!({"start": t.start, "prompt": prompt});
++    }
++    app.jarvis_ui.track_win = false;
++}
++
++pub(crate) fn done(app: &mut FilmcraftApp, v: &Value, extra: &Value) {
++    let note = v["note"].as_str().unwrap_or("").trim().to_string();
++    let layers = v["layers"].as_array().map_or(0, Vec::len);
++    let sfx = v["sfx"].as_array().map_or(0, Vec::len);
++    if layers == 0 && sfx == 0 {
++        app.ui.status = format!("⚠ {}", if note.is_empty() { "Jarvis non ha trovato gli oggetti nella clip" } else { &note });
++        return;
++    }
++    let name: String = extra["prompt"].as_str().unwrap_or("Effetti AI").chars().take(40).collect();
++    app.ui.status = match app.session.execute("jarvis.placeTracked", json!({"start": extra["start"], "name": name, "layers": v["layers"], "sfx": v["sfx"]})) {
++        Ok(r) => format!(
++            "✅ {} ({} livelli su «Effetti AI Jarvis», {} suoni). Ogni livello si modifica in Controlli effetti.",
++            if note.is_empty() { "Effetti messi" } else { &note },
++            r["layers"].as_u64().unwrap_or(0),
++            r["sfx"].as_u64().unwrap_or(0)
++        ),
++        Err(e) => format!("⚠ {e}"),
++    };
++}
++
++pub(crate) fn window(app: &mut FilmcraftApp, ctx: &egui::Context) {
++    if !app.jarvis_ui.track_win {
++        return;
++    }
++    let mut open = true;
++    let mut go = false;
++    let target = filmcraft_engine::jarvis::track_target(&app.session);
++    egui::Window::new("Effetti AI sugli oggetti").open(&mut open).collapsible(false).resizable(false).default_width(460.0).show(ctx, |ui| {
++        ui.label("Scrivi cosa vuoi sulla clip selezionata. Jarvis trova gli oggetti con Gemini e li segue fotogramma per fotogramma.");
++        ui.add_space(4.0);
++        let r = ui.add(egui::TextEdit::multiline(&mut app.jarvis_ui.track_prompt).desired_rows(3).desired_width(f32::INFINITY).hint_text("Es. evidenzia i cristalli in rosso e falli lampeggiare uno alla volta"));
++        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl) {
++            go = true;
++        }
++        ui.add_space(4.0);
++        ui.small("Esempi (clic per usarli):");
++        ui.horizontal_wrapped(|ui| {
++            for e in ESEMPI {
++                if ui.small_button(*e).clicked() {
++                    app.jarvis_ui.track_prompt = (*e).to_string();
++                }
++            }
++        });
++        ui.add_space(6.0);
++        match &target {
++            Some(t) => {
++                ui.small(format!(
++                    "Clip: {} · {:.1} s{}",
++                    std::path::Path::new(&t.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
++                    t.dur,
++                    if t.dur > 60.0 { " (lavora sui primi 60 s: per pezzi più lunghi taglia la clip)" } else { "" }
++                ));
++            }
++            None => {
++                ui.colored_label(egui::Color32::from_rgb(255, 170, 60), "Seleziona nella timeline la clip video su cui fare l'effetto.");
++            }
++        }
++        ui.small("Effetti: evidenzia/colora (anche lampeggiante), scritte che saltano fuori (+1, emoji…), mirino con etichetta, suoni.");
++        ui.add_space(6.0);
++        ui.horizontal(|ui| {
++            let ok = target.is_some() && !app.jarvis_ui.track_prompt.trim().is_empty() && app.jarvis_ui.sep.is_none();
++            if ui.add_enabled(ok, egui::Button::new("✨ Fai")).clicked() {
++                go = true;
++            }
++            ui.small("Ci vuole circa mezzo minuto. Finisce su una traccia nuova: si annulla con Ctrl+Z.");
++        });
++    });
++    if !open {
++        app.jarvis_ui.track_win = false;
++    }
++    if go {
++        start(app, ctx);
++    }
++}
 diff --git a/crates/ui-egui/src/jarvis_ui.rs b/crates/ui-egui/src/jarvis_ui.rs
 new file mode 100644
-index 0000000..c088177
+index 0000000..f470f36
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_ui.rs
-@@ -0,0 +1,1186 @@
+@@ -0,0 +1,1196 @@
 +//! Jarvis Composer: finestra con sottotitoli animati, transizioni ed effetti (FilmCraft Jarvis).
 +
 +use serde_json::{Value, json};
@@ -5125,6 +5508,9 @@ index 0000000..c088177
 +    cap: Option<CapRun>,
 +    /// separazione voce/musica in corso
 +    pub(crate) sep: Option<crate::jarvis_audio::SepRun>,
++    /// finestra "Effetti AI sugli oggetti"
++    pub(crate) track_win: bool,
++    pub(crate) track_prompt: String,
 +    /// aggiornamento: controllo fatto, versione nuova (tag, url), scartato
 +    upd_checked: bool,
 +    upd: std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>,
@@ -5180,6 +5566,8 @@ index 0000000..c088177
 +            anims: Default::default(),
 +            cap: None,
 +            sep: None,
++            track_win: false,
++            track_prompt: String::new(),
 +            upd_checked: false,
 +            upd: Default::default(),
 +            upd_dismissed: false,
@@ -5211,6 +5599,7 @@ index 0000000..c088177
 +    poll_captions(app, ctx);
 +    crate::jarvis_assist::poll(app, ctx);
 +    crate::jarvis_audio::poll(app, ctx);
++    crate::jarvis_track::window(app, ctx);
 +    learn_snapshot(app);
 +    composer_drag(app, ctx);
 +    if !app.jarvis_ui.presets_checked {
@@ -6169,6 +6558,10 @@ index 0000000..c088177
 +        run = Some(("jarvis.transition", json!({"preset": "morph", "scope": if many { "selection" } else { "playhead" }, "sfx": false})));
 +    }
 +    let busy = app.jarvis_ui.sep.is_some();
++    if ui.add_enabled(!busy && !vids.is_empty(), egui::Button::new("🎯 Effetti AI sugli oggetti…")).on_hover_text("Scrivi cosa vuoi (es. «evidenzia i cristalli e falli lampeggiare», «+1 su ogni anguria», «mirino con scritto ENDER sul drago»): Jarvis trova gli oggetti nella clip selezionata e li segue").clicked() {
++        app.jarvis_ui.track_win = true;
++        ui.close();
++    }
 +    ui.add_enabled_ui(!busy, |ui| {
 +        ui.menu_button("📱 Trasforma in short (come Jarvis Clipper)", |ui| {
 +            for (bg, label) in [("game", "Cam sopra con il gioco sfocato dietro"), ("cam", "Cam sopra con la cam sfocata dietro"), ("none", "Cam sopra e gioco sotto (senza sfondo)")] {
@@ -6266,10 +6659,10 @@ index 0000000..c088177
 +    *g = Some((now, seen));
 +}
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index c3fb34a..934fc04 100644
+index c3fb34a..ebf88ee 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
-@@ -73,6 +73,13 @@ pub mod state;
+@@ -73,6 +73,14 @@ pub mod state;
  pub mod theme;
  mod theme_favorites;
  pub mod updates_ui;
@@ -6277,13 +6670,14 @@ index c3fb34a..934fc04 100644
 +pub(crate) mod jarvis_titles;
 +pub(crate) mod jarvis_assist;
 +pub(crate) mod jarvis_audio;
++pub(crate) mod jarvis_track;
 +pub(crate) mod jarvis_sounds;
 +pub(crate) mod jarvis_anims;
 +pub(crate) mod jarvis_social;
  pub mod widgets;
  
  use std::collections::HashMap;
-@@ -215,6 +222,7 @@ pub struct FilmcraftApp {
+@@ -215,6 +223,7 @@ pub struct FilmcraftApp {
      pub hooks: HostHooks,
      pub dialog: Option<Dialog>,
      pub(crate) updates_rt: updates_ui::Runtime,
@@ -6291,7 +6685,7 @@ index c3fb34a..934fc04 100644
      pub file_dialogs: panels::file_dialogs::FileDialogState,
      /// The native file dialog the host is showing ([`Self::pick`]).
      native_dialog: Option<native_dialogs::PendingDialog>,
-@@ -351,6 +359,8 @@ pub struct FilmcraftApp {
+@@ -351,6 +360,8 @@ pub struct FilmcraftApp {
      fonts_ready: bool,
      pub integrated_titlebar: bool,
      pub last_timeline_width: f32,

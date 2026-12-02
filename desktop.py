@@ -45,6 +45,21 @@ if __name__ == "__main__":
                 pass
             ok = False
         os._exit(0 if ok else 1)
+    if "--fc-track" in sys.argv:
+        # chiamato da FilmCraft Jarvis: effetti AI che seguono gli oggetti
+        i = sys.argv.index("--fc-track")
+        try:
+            from core import fc_track
+            ok = fc_track.run(sys.argv[i + 1], sys.argv[i + 2])
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                import json as _j
+                _j.dump({"error": str(e)[:400] or traceback.format_exc()[-400:]}, open(sys.argv[i + 2], "w", encoding="utf-8"))
+            except Exception:
+                pass
+            ok = True
+        os._exit(0 if ok else 1)
     for flag in ("--fc-assist", "--listen"):
         if flag in sys.argv:
             # chiamato da FilmCraft Jarvis: Gemini sulla timeline / microfono
