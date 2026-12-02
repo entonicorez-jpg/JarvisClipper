@@ -32,6 +32,7 @@ Tipi di effetto ("type"):
   "flash": "none" (fisso), "together" (lampeggiano tutti insieme), "one_by_one" (uno alla volta, a turno).
 - "popup": una scritta che salta fuori sopra l'oggetto quando compare (es. "+1", "💀", "WOW"). "text" = la scritta.
 - "target": mirino che segue l'oggetto con un'etichetta. "label" = la scritta (es. "ENDER"), "color" del mirino.
+- "zoom": zoom che INSEGUE l'oggetto (lo tiene al centro ingrandito). "amount" = quanto ingrandire (1.3-2.5, di solito 1.6).
 - "sfx": solo un suono in un momento ("t" in secondi dall'inizio della clip), senza oggetto.
 Per highlight/popup/target metti anche "sound" se serve un suono quando l'effetto parte
 (uno tra: pop, boom, swoosh, glitch, transition; "" per nessuno). Per "sfx" usa "sound".
@@ -51,6 +52,7 @@ SCHEMA = {
             "type": {"type": "STRING"}, "target_desc": {"type": "STRING"}, "color": {"type": "STRING"},
             "flash": {"type": "STRING"}, "text": {"type": "STRING"}, "label": {"type": "STRING"},
             "sound": {"type": "STRING"}, "t": {"type": "NUMBER", "nullable": True},
+            "amount": {"type": "NUMBER", "nullable": True},
             "start": {"type": "NUMBER", "nullable": True}, "end": {"type": "NUMBER", "nullable": True},
             "detections": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
                 "frame": {"type": "INTEGER"}, "box_2d": {"type": "ARRAY", "items": {"type": "NUMBER"}}},
@@ -323,7 +325,7 @@ def run(job_path, out):
         sx, sy = x * k_src, y * k_src
         return (a_ * sx + c_ * sy + e_, b_ * sx + d_ * sy + f_)
 
-    layers, sfx = [], []
+    layers, sfx, zooms = [], [], []
     effects = plan.get("effects") or []
     for ei, ef in enumerate(effects):
         typ = (ef.get("type") or "").lower()
@@ -353,6 +355,22 @@ def run(job_path, out):
         tracks = build_tracks(frames, dets, lo, hi)
         color = ef.get("color") or ("#3dff8a" if typ == "target" else "#ff2a2a")
         flash = (ef.get("flash") or "none").lower()
+        if typ == "zoom":
+            tr = max(tracks, key=len) if tracks else None
+            if tr and len(tr) >= 3:
+                fr = sorted(tr)
+                cs = np.array([[(tr[f][0][0] + tr[f][0][2]) / 2, (tr[f][0][1] + tr[f][0][3]) / 2] for f in fr])
+                # media mobile (~0.4 s) così la camera non trema
+                k_ = 5
+                pad = np.pad(cs, ((k_ // 2, k_ // 2), (0, 0)), mode="edge")
+                sm = np.stack([np.convolve(pad[:, i], np.ones(k_) / k_, mode="valid") for i in range(2)], 1)
+                keys = [{"t": round(f / TRACK_FPS, 4), "c": [round(v, 2) for v in to_seq(x, y)]} for f, (x, y) in zip(fr, sm)]
+                amt = ef.get("amount")
+                zooms.append({"start": fr[0] / TRACK_FPS, "end": (fr[-1] + 1) / TRACK_FPS,
+                              "amount": max(1.2, min(3.0, float(amt))) if amt else 1.6, "keys": keys})
+                if snd:
+                    sfx.append({"t": fr[0] / TRACK_FPS, "kind": snd})
+            continue
         for ti, tr in enumerate(tracks):
             fr = sorted(tr)
             if len(fr) < 2 and typ != "popup":
@@ -415,11 +433,11 @@ def run(job_path, out):
                                "keys": keys, "pop": True})
                 sfx.append({"t": t0, "kind": snd or "pop"})
     note = plan.get("note") or ""
-    if not layers and not sfx:
+    if not layers and not sfx and not zooms:
         note = note or "Non ho trovato gli oggetti che hai descritto in questa clip."
     if cut:
         note += f" (Ho lavorato sui primi {int(MAX_DUR)} secondi della clip.)"
-    res = {"layers": layers, "sfx": sfx[:40], "note": note.strip(), "model": plan.get("model", ""), "dur": dur}
+    res = {"layers": layers, "sfx": sfx[:40], "zooms": zooms, "note": note.strip(), "model": plan.get("model", ""), "dur": dur}
     try:
         lp = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "JarvisClipper", "gemini_effetti_ultimo.json")
         os.makedirs(os.path.dirname(lp), exist_ok=True)
