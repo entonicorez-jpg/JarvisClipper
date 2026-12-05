@@ -153,7 +153,7 @@ index 306b661..bebd165 100644
  craft-docpath = { workspace = true }
  web-time = "1"
 diff --git a/crates/engine/src/commands.rs b/crates/engine/src/commands.rs
-index 44399e4..f4606e8 100644
+index 44399e4..995d2e4 100644
 --- a/crates/engine/src/commands.rs
 +++ b/crates/engine/src/commands.rs
 @@ -842,6 +842,21 @@ pub fn linked_roll_pairs(seq: &filmcraft_project::Sequence, left: ClipId, right:
@@ -203,7 +203,58 @@ index 44399e4..f4606e8 100644
                  Ok(Value::Null)
              }
          ),
-@@ -2726,19 +2750,80 @@ fn build() -> Vec<CommandSpec> {
+@@ -2560,26 +2584,38 @@ fn build() -> Vec<CommandSpec> {
+                     }
+                     if !audio_specs.is_empty() && v_clips.len() > 1 {
+                         let mut linked_audios = std::collections::HashSet::new();
+-                        for (vid, item_id, vrange) in &v_clips {
+-                            // Pair with overlapping audio clips from the same item, or overlapping audio clips if no same-item audio
++                        // video clips stacked at the same time (game, cam and background of a short on
++                        // V1..V3) are one picture: they link together with their audio, so trimming one
++                        // trims them all; clips one after another still pair each with its own audio
++                        let mut clusters: Vec<Vec<usize>> = Vec::new();
++                        for (k, (_, _, r)) in v_clips.iter().enumerate() {
++                            let hits: Vec<usize> = clusters.iter().enumerate().filter(|(_, cl)| cl.iter().any(|&j| v_clips[j].2.overlaps(r))).map(|(i, _)| i).collect();
++                            let mut merged = vec![k];
++                            for &i in hits.iter().rev() {
++                                merged.extend(clusters.remove(i));
++                            }
++                            clusters.push(merged);
++                        }
++                        clusters.sort_by_key(|cl| cl.iter().copied().min().unwrap_or(0));
++                        for cl in &clusters {
++                            let items: Vec<_> = cl.iter().map(|&j| v_clips[j].1).collect();
++                            let overl = |ar: &filmcraft_time::TimeRange| cl.iter().any(|&j| ar.overlaps(&v_clips[j].2));
+                             let matching: Vec<ClipId> = audio_specs
+                                 .iter()
+-                                .filter(|(aid, aitem, arange)| !linked_audios.contains(aid) && aitem == item_id && arange.overlaps(vrange))
++                                .filter(|(aid, aitem, arange)| !linked_audios.contains(aid) && items.contains(aitem) && overl(arange))
+                                 .map(|(aid, _, _)| *aid)
+                                 .collect();
+                             let to_link = if !matching.is_empty() {
+                                 matching
+                             } else {
+-                                audio_specs
+-                                    .iter()
+-                                    .filter(|(aid, _, arange)| !linked_audios.contains(aid) && arange.overlaps(vrange))
+-                                    .map(|(aid, _, _)| *aid)
+-                                    .collect()
++                                audio_specs.iter().filter(|(aid, _, arange)| !linked_audios.contains(aid) && overl(arange)).map(|(aid, _, _)| *aid).collect()
+                             };
+-                            // a video clip with no audio partner stays unlinked: a one-member link would read as "linked"
+-                            let l = (!to_link.is_empty()).then(|| ctx.alloc());
+-                            if let Some((_, vi)) = q.find_item_mut(*vid) {
+-                                vi.link = l;
++                            // a lone video clip with no audio partner stays unlinked: a one-member link would read as "linked"
++                            let l = (!to_link.is_empty() || cl.len() > 1).then(|| ctx.alloc());
++                            for &j in cl {
++                                if let Some((_, vi)) = q.find_item_mut(v_clips[j].0) {
++                                    vi.link = l;
++                                }
+                             }
+                             for aid in to_link {
+                                 linked_audios.insert(aid);
+@@ -2726,19 +2762,80 @@ fn build() -> Vec<CommandSpec> {
          }),
          cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
              let t = time_p(s, p, "").unwrap_or(s.playhead());
@@ -286,7 +337,7 @@ index 44399e4..f4606e8 100644
          cmd!("sequence.addEditAllTracks", "Add Edit to All Tracks", ["Sequence"], Some("Cmd+Shift+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
              let t = time_p(s, p, "").unwrap_or(s.playhead());
              let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
-@@ -4236,6 +4321,7 @@ fn build() -> Vec<CommandSpec> {
+@@ -4236,6 +4333,7 @@ fn build() -> Vec<CommandSpec> {
      v.extend(crate::presets::commands());
      v.extend(crate::export_tools::commands());
      v.extend(crate::transcript::commands());
