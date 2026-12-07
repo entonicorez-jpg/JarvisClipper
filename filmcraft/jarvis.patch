@@ -1,20 +1,20 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index a4b12bc..274c4d9 100644
+index b49ff8d8..b494adf3 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -2404,6 +2404,7 @@ dependencies = [
+@@ -3316,6 +3316,7 @@ dependencies = [
   "filmcraft-text",
   "filmcraft-time",
   "filmcraft-tts",
 + "flate2",
   "image",
   "log",
-  "roxmltree",
+  "rayon",
 diff --git a/apps/filmcraft/src/main.rs b/apps/filmcraft/src/main.rs
-index f6e64ea..fbe9699 100644
+index ded89606..5e41ee3e 100644
 --- a/apps/filmcraft/src/main.rs
 +++ b/apps/filmcraft/src/main.rs
-@@ -66,6 +66,53 @@ fn app_icon() -> egui::IconData {
+@@ -75,6 +75,53 @@ fn app_icon() -> egui::IconData {
  /// Print `text` (stdout, or stderr for an error). A Windows release build has no console
  /// (`windows_subsystem = "windows"`), so there it is also shown in a message box: otherwise `--help`
  /// would print nothing and a bad option would quit without a word.
@@ -68,15 +68,15 @@ index f6e64ea..fbe9699 100644
  fn tell(text: &str, error: bool) {
      if error {
          eprint!("{text}");
-@@ -80,6 +127,7 @@ fn tell(text: &str, error: bool) {
+@@ -216,6 +263,7 @@ fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
  }
  
  fn main() -> eframe::Result {
 +    jarvis_windows_setup();
-     // Windows: the update helper is a copy of this program started with `--finish-update`.
-     #[cfg(windows)]
-     if let Some(result) = craft_update::self_update::finish(&filmcraft_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
-@@ -341,6 +389,7 @@ fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<A
+     let Some(arguments) = prepare_launch() else { return Ok(()) };
+     let nightly = launch_profile::current().is_nightly();
+     // Windows: the update helper is a copy of this program started with `--finish-update`. A
+@@ -548,6 +596,7 @@ fn app_creator(
          // voice-over recording reads the microphone through cpal
          session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
          let (project, media) = args::project_and_media(&files);
@@ -84,7 +84,7 @@ index f6e64ea..fbe9699 100644
          if let Some(p) = project {
              if let Err(e) = session.execute("file.open", json!({"path": p})) {
                  log::error!("{e}");
-@@ -355,11 +404,12 @@ fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<A
+@@ -562,11 +611,12 @@ fn app_creator(
                      }
                  }
                  None => {
@@ -99,23 +99,23 @@ index f6e64ea..fbe9699 100644
              let _ = session.execute("file.openDemoProject", json!({}));
          }
          if !media.is_empty() {
-@@ -372,8 +422,14 @@ fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<A
+@@ -579,8 +629,14 @@ fn app_creator(
                  Err(e) => log::error!("recovery failed: {e}"),
              }
          }
 +        let jarvis_home = !had_project && media.is_empty() && !(demo && startup_flag) && session.prefs.general.at_startup != "emptyProject"
 +            && !(session.prefs.general.at_startup == "openMostRecent" && session.prefs.general.recent_projects.iter().any(|p| std::path::Path::new(p).exists()));
          let mut app = FilmcraftApp::new(session);
--        app.set_startup_update_check(true);
+-        app.set_startup_update_check(session_notice.is_none());
 +        if jarvis_home {
 +            // Jarvis: all'avvio la Home (progetti recenti) invece della demo
 +            app.ui.mode = filmcraft_ui_egui::state::Mode::Import;
 +        }
 +        app.set_startup_update_check(false); // Jarvis: aggiornata da JarvisClipper
-         app.graphics_notice = notice;
-         if recover == Some(false) {
-             app.dialog = None;
-@@ -410,6 +466,7 @@ fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<A
+         if let Some(health) = session_notice {
+             // Updated by ArtCraft Launcher, never by the stable updater.
+             app.disable_updates();
+@@ -630,6 +686,7 @@ fn app_creator(
          app.hooks.pick_save = Some(Box::new(|name: &str| {
              rfd::FileDialog::new()
                  .add_filter(filmcraft_ui_egui::i18n::t("FilmCraft Project"), &file_filters::extensions(&["fcproj"]))
@@ -123,7 +123,7 @@ index f6e64ea..fbe9699 100644
                  .set_file_name(name)
                  .save_file()
                  .map(|p| p.to_string_lossy().to_string())
-@@ -618,6 +675,7 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog)
+@@ -895,6 +952,7 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog)
                  FileDialog::OpenFile { filter, exts } => rfd::FileDialog::new().add_filter(&filter, &exts).pick_file().map(path).into_iter().collect(),
                  FileDialog::Relink { exts, .. } => rfd::FileDialog::new().add_filter(&media, &exts).pick_file().map(path).into_iter().collect(),
                  FileDialog::OpenProject => rfd::FileDialog::new()
@@ -131,7 +131,7 @@ index f6e64ea..fbe9699 100644
                      .add_filter(&project, &project_exts)
                      // #1644: same "All files" fallback as the synchronous picker, so a
                      // project hidden by an unregistered `.fcproj` MIME type stays openable.
-@@ -627,7 +685,7 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog)
+@@ -904,7 +962,7 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog)
                      .into_iter()
                      .collect(),
                  FileDialog::SaveProject { name } => {
@@ -139,9 +139,9 @@ index f6e64ea..fbe9699 100644
 +                    rfd::FileDialog::new().add_filter(&project, &project_exts).set_directory(jarvis_projects_dir()).set_file_name(name).save_file().map(path).into_iter().collect()
                  }
                  FileDialog::SaveAs { filter, exts, name, .. } => {
-                     rfd::FileDialog::new().add_filter(&filter, &exts).set_file_name(name).save_file().map(path).into_iter().collect()
+                     // a full path (Quick Export's) opens the dialog in its folder, suggesting the basename
 diff --git a/crates/engine/Cargo.toml b/crates/engine/Cargo.toml
-index 306b661..bebd165 100644
+index f992f7f5..061774ca 100644
 --- a/crates/engine/Cargo.toml
 +++ b/crates/engine/Cargo.toml
 @@ -43,6 +43,7 @@ serde_json = { workspace = true }
@@ -151,15 +151,15 @@ index 306b661..bebd165 100644
 +flate2 = "1"
  chrono = { workspace = true }
  craft-docpath = { workspace = true }
- web-time = "1"
+ # The agent settings saved in the preferences (`integrations`); no UI and no network, every target.
 diff --git a/crates/engine/src/commands.rs b/crates/engine/src/commands.rs
-index 44399e4..995d2e4 100644
+index 65b7d88d..0aed636d 100644
 --- a/crates/engine/src/commands.rs
 +++ b/crates/engine/src/commands.rs
-@@ -842,6 +842,21 @@ pub fn linked_roll_pairs(seq: &filmcraft_project::Sequence, left: ClipId, right:
+@@ -858,6 +858,21 @@ pub fn link_unlinks(s: &Session, clips: &[ClipId]) -> bool {
+     clips.iter().any(|c| seq.find_item(*c).is_some_and(|(_, i)| i.link.is_some()))
  }
  
- /// Keep each selected identity once, then expand linked partners when linked selection is on.
 +// Jarvis: time of the last Add Edit in each sequence, for Add Edit and Select.
 +static JARVIS_LAST_CUT: std::sync::Mutex<Option<(String, Tick)>> = std::sync::Mutex::new(None);
 +
@@ -175,10 +175,10 @@ index 44399e4..995d2e4 100644
 +    JARVIS_LAST_CUT.lock().ok().and_then(|g| g.as_ref().filter(|(k, _)| *k == key).map(|(_, t)| *t))
 +}
 +
+ /// Keep each selected identity once, then expand linked partners when linked selection is on.
  pub fn with_links(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
      let mut out = Vec::new();
-     for c in clips {
-@@ -2225,8 +2240,10 @@ fn build() -> Vec<CommandSpec> {
+@@ -2261,8 +2276,10 @@ fn build() -> Vec<CommandSpec> {
                      None => s.state.selection.clone(),
                  };
                  let caps = if clips_and_captions_selected(s, p) { s.state.caption_selection.clone() } else { Default::default() };
@@ -189,7 +189,7 @@ index 44399e4..995d2e4 100644
                      if st.ripple_sequence_markers {
                          for r in spans.iter().rev() {
                              crate::sequence_tools::ripple_markers(&mut q.markers, r.end(), -r.duration);
-@@ -2240,6 +2257,13 @@ fn build() -> Vec<CommandSpec> {
+@@ -2276,6 +2293,13 @@ fn build() -> Vec<CommandSpec> {
                      st.caption_selection.retain(|c| q.find_caption(*c).is_some());
                      Ok(())
                  })?;
@@ -203,7 +203,7 @@ index 44399e4..995d2e4 100644
                  Ok(Value::Null)
              }
          ),
-@@ -2560,26 +2584,38 @@ fn build() -> Vec<CommandSpec> {
+@@ -2599,26 +2623,38 @@ fn build() -> Vec<CommandSpec> {
                      }
                      if !audio_specs.is_empty() && v_clips.len() > 1 {
                          let mut linked_audios = std::collections::HashSet::new();
@@ -254,7 +254,7 @@ index 44399e4..995d2e4 100644
                              }
                              for aid in to_link {
                                  linked_audios.insert(aid);
-@@ -2726,19 +2762,80 @@ fn build() -> Vec<CommandSpec> {
+@@ -2765,19 +2801,80 @@ fn build() -> Vec<CommandSpec> {
          }),
          cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
              let t = time_p(s, p, "").unwrap_or(s.playhead());
@@ -337,7 +337,7 @@ index 44399e4..995d2e4 100644
          cmd!("sequence.addEditAllTracks", "Add Edit to All Tracks", ["Sequence"], Some("Cmd+Shift+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
              let t = time_p(s, p, "").unwrap_or(s.playhead());
              let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
-@@ -4236,6 +4333,7 @@ fn build() -> Vec<CommandSpec> {
+@@ -4336,6 +4433,7 @@ fn build() -> Vec<CommandSpec> {
      v.extend(crate::presets::commands());
      v.extend(crate::export_tools::commands());
      v.extend(crate::transcript::commands());
@@ -347,10 +347,10 @@ index 44399e4..995d2e4 100644
      v.extend(crate::remix::commands());
 diff --git a/crates/engine/src/jarvis.rs b/crates/engine/src/jarvis.rs
 new file mode 100644
-index 0000000..c694795
+index 00000000..5ecbaafc
 --- /dev/null
 +++ b/crates/engine/src/jarvis.rs
-@@ -0,0 +1,3106 @@
+@@ -0,0 +1,3105 @@
 +//! Jarvis Composer: sottotitoli animati stile AutoCut, preset di transizioni ed effetti sulle clip
 +//! (FilmCraft Jarvis, build di JarvisClipper). Comandi `jarvis.*`.
 +
@@ -412,7 +412,6 @@ index 0000000..c694795
 +const YELLOW: [f32; 4] = [1.0, 0.84, 0.04, 1.0];
 +const GREEN: [f32; 4] = [0.22, 1.0, 0.35, 1.0];
 +const RED: [f32; 4] = [1.0, 0.18, 0.22, 1.0];
-+const CYAN: [f32; 4] = [0.2, 0.85, 1.0, 1.0];
 +const PURPLE: [f32; 4] = [0.66, 0.42, 1.0, 1.0];
 +
 +pub const STYLES: &[CapStyle] = &[
@@ -1672,7 +1671,7 @@ index 0000000..c694795
 +    }
 +    let mut child = cmd.spawn().ok()?;
 +    let prog = std::path::PathBuf::from(format!("{}.progress", out.display()));
-+    let started = std::time::Instant::now();
++    let started = web_time::Instant::now();
 +    let status = loop {
 +        if let Ok(Some(st)) = child.try_wait() {
 +            break st;
@@ -1929,7 +1928,7 @@ index 0000000..c694795
 +            find_nests(pr, q, &mut nests, 0);
 +        }
 +        for (id, inner) in nests {
-+            let words: Vec<filmcraft_project::Word> = filmcraft_edit::transcript::sequence_words(&inner, &pr.transcripts)
++            let words: Vec<filmcraft_project::Word> = filmcraft_edit::transcript::sequence_words(&inner, &pr.transcripts, |item| pr.resolve_media(item).map(|(root, _, _)| root))
 +                .into_iter()
 +                .map(|w| filmcraft_project::Word::new(w.text, w.start, w.end))
 +                .collect();
@@ -3434,7 +3433,7 @@ index 0000000..c694795
 +            }
 +            // le copie vanno sulle tracce subito sopra, se lì c'è posto; se no, in tracce nuove
 +            let mut at = ti + 1;
-+            for (name, mut c) in extra {
++            for (name, c) in extra {
 +                let free = |t: &Track| !t.items.iter().any(|x| x.start < range.1 && x.start + x.duration > range.0);
 +                let ok = q.video_tracks.get(at).is_some_and(|t| t.name == name && free(t));
 +                if !ok {
@@ -3458,7 +3457,7 @@ index 0000000..c694795
 +    Ok(json!({"clips": out, "new": new_ids}))
 +}
 diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
-index cead3c7..3d04cce 100644
+index 408015e8..206a4a0e 100644
 --- a/crates/engine/src/lib.rs
 +++ b/crates/engine/src/lib.rs
 @@ -23,6 +23,7 @@ pub mod export_tools;
@@ -3470,7 +3469,7 @@ index cead3c7..3d04cce 100644
  mod keyframe_move;
  mod marker_edit;
 diff --git a/crates/engine/src/prfpset.rs b/crates/engine/src/prfpset.rs
-index 4b2563b..16985a1 100644
+index 4b2563b8..4f1df02d 100644
 --- a/crates/engine/src/prfpset.rs
 +++ b/crates/engine/src/prfpset.rs
 @@ -76,7 +76,7 @@ impl PrfpsetImport {
@@ -3525,7 +3524,7 @@ index 4b2563b..16985a1 100644
      if let Some(id) = explicit_effect(match_name)
          && let Some(def) = find_effect(id).filter(|d| !is_layer_id(d.id))
      {
-@@ -982,6 +998,47 @@ fn param_synonyms(effect_id: &str, key: &str) -> Vec<&'static str> {
+@@ -982,6 +998,46 @@ fn param_synonyms(effect_id: &str, key: &str) -> Vec<&'static str> {
          "mix" | "mezcla" => add(&["mix", "amount"]),
          "bypass" | "omitir" => add(&["bypass"]),
          "level" | "niveldevolumen" => add(&["level"]),
@@ -3544,7 +3543,7 @@ index 4b2563b..16985a1 100644
 +        "angolootturatore" | "angolodellotturatore" => add(&["shutter_angle"]),
 +        "usaangolootturatoredellacomposizione" => add(&["shutter_override"]),
 +        "ritagliosinistro" | "sinistra" => add(&["left"]),
-+        "ritagliosuperiore" | "superiore" | "alto" => add(&["top"]),
++        "ritagliosuperiore" | "superiore" => add(&["top"]),
 +        "ritagliodestro" | "destra" => add(&["right"]),
 +        "ritaglioinferiore" | "inferiore" | "basso" => add(&["bottom"]),
 +        "direzione" => add(&["direction"]),
@@ -3560,7 +3559,6 @@ index 4b2563b..16985a1 100644
 +        "scostamentoturbolenza" | "scostamento" => add(&["offset"]),
 +        "lunghezzasfocatura" | "lunghezza" => add(&["length"]),
 +        "sfocatura" | "intensitàsfocatura" => add(&["blurriness", "radius"]),
-+        "centro" => add(&["center"]),
 +        "angolo" => add(&["angle"]),
 +        "spostamento" => add(&["shift", "offset"]),
 +        "fusioneconloriginale" | "fusioneconoriginale" => add(&["blend"]),
@@ -3574,10 +3572,10 @@ index 4b2563b..16985a1 100644
      }
      v
 diff --git a/crates/engine/src/project_tools.rs b/crates/engine/src/project_tools.rs
-index 5a91987..7de3d1d 100644
+index 0a4eccd6..974c29e8 100644
 --- a/crates/engine/src/project_tools.rs
 +++ b/crates/engine/src/project_tools.rs
-@@ -278,7 +278,7 @@ pub(crate) fn apply_layout(v: &mut Vec<CommandSpec>) {
+@@ -277,7 +277,7 @@ pub(crate) fn apply_layout(v: &mut Vec<CommandSpec>) {
  }
  
  /// The Sequence menu in Premiere's order (submenu items where their submenu goes).
@@ -3586,7 +3584,7 @@ index 5a91987..7de3d1d 100644
      "sequence.settings",
      "sequence.renderEffectsInToOut",
      "sequence.renderInToOut",
-@@ -290,6 +290,7 @@ const SEQUENCE_MENU: [&str; 34] = [
+@@ -289,6 +289,7 @@ const SEQUENCE_MENU: [&str; 34] = [
      "sequence.reverseMatchFrame",
      "sequence.addEdit",
      "sequence.addEditAllTracks",
@@ -3595,23 +3593,24 @@ index 5a91987..7de3d1d 100644
      "sequence.applyVideoTransition",
      "sequence.applyAudioTransition",
 diff --git a/crates/engine/src/sequence_tools.rs b/crates/engine/src/sequence_tools.rs
-index bc8e00f..65dde30 100644
+index bc8e00f5..58d778ec 100644
 --- a/crates/engine/src/sequence_tools.rs
 +++ b/crates/engine/src/sequence_tools.rs
-@@ -308,6 +308,11 @@ pub fn select_under_playhead(s: &mut Session) {
+@@ -308,6 +308,12 @@ pub fn select_under_playhead(s: &mut Session) {
      let t = s.playhead();
      let tg = s.targeting().targeted;
      let Some(q) = s.active_sequence() else { return };
-+    // Jarvis: se una clip selezionata è ancora sotto l'indicatore (es. scorrendo in Controllo
-+    // effetti dentro la clip), la selezione non cambia
-+    if s.state.selection.iter().any(|c| q.find_item(*c).is_some_and(|(_, it)| it.start <= t && t < it.end())) {
++    // Jarvis: finché tutte le clip selezionate sono ancora sotto l'indicatore (es. scorrendo in
++    // Controllo effetti dentro la clip) la selezione non cambia; appena una resta indietro, la
++    // selezione passa alle clip sotto l'indicatore, traccia per traccia
++    if !s.state.selection.is_empty() && s.state.selection.iter().all(|c| q.find_item(*c).is_some_and(|(_, it)| it.start <= t && t < it.end())) {
 +        return;
 +    }
      let ids: Vec<ClipId> = q.all_tracks().filter(|tr| tg.contains(&tr.id)).filter_map(|tr| tr.item_at(t).map(|i| i.id)).collect();
      s.state.selection = with_links(s, &ids);
  }
 diff --git a/crates/engine/src/settings/prefs.rs b/crates/engine/src/settings/prefs.rs
-index abfbd93..3dea546 100644
+index abfbd930..3dea5461 100644
 --- a/crates/engine/src/settings/prefs.rs
 +++ b/crates/engine/src/settings/prefs.rs
 @@ -396,7 +396,7 @@ impl Default for TimelinePrefs {
@@ -3623,8 +3622,58 @@ index abfbd93..3dea546 100644
          }
      }
  }
+diff --git a/crates/engine/src/settings_tests.rs b/crates/engine/src/settings_tests.rs
+index 4c1f4d92..735b345d 100644
+--- a/crates/engine/src/settings_tests.rs
++++ b/crates/engine/src/settings_tests.rs
+@@ -369,6 +369,8 @@ fn transition_duration(s: &Session, r: &Value) -> Tick {
+ #[test]
+ fn default_transition_durations() {
+     let mut s = demo();
++    // Jarvis turns Selection Follows Playhead on by default; this checks the duration of one cut
++    s.execute("sequence.selectionFollowsPlayhead", json!({"on": false})).unwrap();
+     let rate = s.sequence_rate();
+     let q = s.active_sequence().unwrap();
+     let cut = q.video_tracks[0].items[2].start;
+@@ -1231,12 +1233,13 @@ fn selection_follows_playhead_toggle_without_on_persists() {
+     let dir = tmp_dir("sfp-toggle");
+     let mut s = Session::default();
+     s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+-    s.execute("sequence.selectionFollowsPlayhead", json!({})).unwrap();
+-    assert!(s.state.selection_follows_playhead, "off -> on");
+-    assert_eq!(s.prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(true)));
++    // Jarvis: on by default, so the first toggle turns it off
+     s.execute("sequence.selectionFollowsPlayhead", json!({})).unwrap();
+     assert!(!s.state.selection_follows_playhead, "on -> off");
+     assert_eq!(s.prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(false)));
++    s.execute("sequence.selectionFollowsPlayhead", json!({})).unwrap();
++    assert!(s.state.selection_follows_playhead, "off -> on");
++    assert_eq!(s.prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(true)));
+     s.shutdown();
+     std::fs::remove_dir_all(&dir).unwrap();
+ }
+@@ -1252,15 +1255,15 @@ fn selection_follows_playhead_rejects_hostile_values() {
+     std::fs::remove_dir_all(&dir).unwrap();
+ }
+ 
+-/// A preferences file written before the key existed keeps today's behaviour: off, and every
+-/// other Timeline value untouched.
++/// A preferences file written before the key existed gets the Jarvis default (on, as in the
++/// editor it follows), and every other Timeline value untouched.
+ #[test]
+-fn selection_follows_playhead_defaults_to_off_for_older_prefs() {
++fn selection_follows_playhead_defaults_to_on_for_older_prefs() {
+     let dir = tmp_dir("sfp-legacy");
+     let path = dir.join("preferences.json");
+     std::fs::write(&path, json!({"version": 2, "timeline": {"stillImageDuration": 3}}).to_string()).unwrap();
+     let prefs = Preferences::load(&path);
+-    assert_eq!(prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(false)));
++    assert_eq!(prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(true)));
+     assert_eq!(prefs.timeline.still_image_duration, 3.0);
+     std::fs::remove_dir_all(&dir).unwrap();
+ }
 diff --git a/crates/export/src/settings.rs b/crates/export/src/settings.rs
-index e44669f..077fd2f 100644
+index c569556c..fd89a465 100644
 --- a/crates/export/src/settings.rs
 +++ b/crates/export/src/settings.rs
 @@ -78,10 +78,10 @@ impl H264Profile {
@@ -3652,10 +3701,10 @@ index e44669f..077fd2f 100644
  }
  
 diff --git a/crates/interchange/src/timeline_model.rs b/crates/interchange/src/timeline_model.rs
-index 0a57a1a..172cbe8 100644
+index 7238d196..b05d88d8 100644
 --- a/crates/interchange/src/timeline_model.rs
 +++ b/crates/interchange/src/timeline_model.rs
-@@ -564,6 +564,11 @@ fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::
+@@ -569,6 +569,11 @@ fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::
      out.next_id = project.next_id;
      for (id, item) in &project.items {
          let kind = match &item.kind {
@@ -3667,7 +3716,7 @@ index 0a57a1a..172cbe8 100644
              shared::ItemKind::Media(m) => film::ItemKind::Media(Box::new(from_media(m, &item.ext)?)),
              shared::ItemKind::Sequence(seq) => film::ItemKind::Sequence(std::sync::Arc::new(from_sequence(seq, &item.ext, &mut builder)?)),
              shared::ItemKind::Subclip { parent, range } => film::ItemKind::Subclip { parent: film::ItemId(parent.0), range: *range, restrict_trims: false },
-@@ -587,6 +592,26 @@ fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::
+@@ -592,6 +597,26 @@ fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::
          out.items.insert(out_item.id, out_item);
      }
      out.next_id = out.next_id.max(builder.p.next_id);
@@ -3695,7 +3744,7 @@ index 0a57a1a..172cbe8 100644
  }
  
 diff --git a/crates/render/src/gpufx.rs b/crates/render/src/gpufx.rs
-index 85f6df1..5a03ca8 100644
+index 85f6df14..5a03ca81 100644
 --- a/crates/render/src/gpufx.rs
 +++ b/crates/render/src/gpufx.rs
 @@ -470,7 +470,7 @@ impl FxOp {
@@ -3708,7 +3757,7 @@ index 85f6df1..5a03ca8 100644
                  }
                  let img = Image { w, h, px: Vec::new() };
 diff --git a/crates/render/src/vfx.rs b/crates/render/src/vfx.rs
-index d9d40c7..9a6d84f 100644
+index d9d40c7b..9a6d84f9 100644
 --- a/crates/render/src/vfx.rs
 +++ b/crates/render/src/vfx.rs
 @@ -16,7 +16,7 @@ pub(crate) use blur::bokeh;
@@ -3721,7 +3770,7 @@ index d9d40c7..9a6d84f 100644
  mod lights;
  mod stylize;
 diff --git a/crates/render/src/vfx/distort.rs b/crates/render/src/vfx/distort.rs
-index 2dfe8b8..0ad66ff 100644
+index 2dfe8b8e..0ad66ff5 100644
 --- a/crates/render/src/vfx/distort.rs
 +++ b/crates/render/src/vfx/distort.rs
 @@ -234,10 +234,40 @@ pub fn rotate_3d(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
@@ -3767,10 +3816,10 @@ index 2dfe8b8..0ad66ff 100644
      motion_blurred(img, n, |im, k| {
          let t = cx.t + Tick::from_seconds_f64(k * span);
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
-index 250a7e2..db99a72 100644
+index 2a97ae32..fe77c4fe 100644
 --- a/crates/ui-egui/src/app.rs
 +++ b/crates/ui-egui/src/app.rs
-@@ -47,6 +47,7 @@ impl FilmcraftApp {
+@@ -50,6 +50,7 @@ impl FilmcraftApp {
              // Unsaved changes left by a session that died are offered first thing.
              dialog: recovery.then_some(Dialog::Recovery),
              updates_rt: Default::default(),
@@ -3778,7 +3827,7 @@ index 250a7e2..db99a72 100644
              file_dialogs: Default::default(),
              native_dialog: None,
              overwrite_prompt: None,
-@@ -103,6 +104,7 @@ impl FilmcraftApp {
+@@ -113,6 +114,7 @@ impl FilmcraftApp {
              fonts_ready: false,
              integrated_titlebar: false,
              last_timeline_width: 1000.0,
@@ -3787,22 +3836,22 @@ index 250a7e2..db99a72 100644
              pending_timeline_drop: None,
              clip_mismatch: None,
 diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
-index e1a7428..22aa228 100644
+index fddf4644..b58ee2b2 100644
 --- a/crates/ui-egui/src/app/frame.rs
 +++ b/crates/ui-egui/src/app/frame.rs
 @@ -76,6 +76,7 @@ impl FilmcraftApp {
          panels::dialogs::show(self, &ctx);
          panels::file_dialogs::show_overwrite(self, &ctx);
-         updates_ui::show(self, &ctx);
+         updates_ui::show(self, ui);
 +        crate::jarvis_ui::show(self, &ctx);
          if !self.ui.show_status_bar {
              return;
          }
 diff --git a/crates/ui-egui/src/app/keys.rs b/crates/ui-egui/src/app/keys.rs
-index 822223f..36d0fc6 100644
+index 80edda98..fd0ed656 100644
 --- a/crates/ui-egui/src/app/keys.rs
 +++ b/crates/ui-egui/src/app/keys.rs
-@@ -161,6 +161,20 @@ impl FilmcraftApp {
+@@ -169,6 +169,20 @@ impl FilmcraftApp {
              // nothing, so a repeated Backspace cannot fall through to `edit.clear` and delete the
              // timeline clip. A transition shown in the panel is the exception: `edit.clear` removes
              // it, as it does from the Timeline, and Ripple Delete is consumed.
@@ -3824,7 +3873,7 @@ index 822223f..36d0fc6 100644
                  // the clips the panel shows: the selected video clip and its linked audio clip, so a
                  // selection on any row the panel displays is removable
 diff --git a/crates/ui-egui/src/i18n/it.tsv b/crates/ui-egui/src/i18n/it.tsv
-index fd5f66c..fc6ef4d 100644
+index e4f50957..55966cbc 100644
 --- a/crates/ui-egui/src/i18n/it.tsv
 +++ b/crates/ui-egui/src/i18n/it.tsv
 @@ -20,6 +20,7 @@
@@ -3837,7 +3886,7 @@ index fd5f66c..fc6ef4d 100644
  	Add Guide…	Aggiungi guida…
 diff --git a/crates/ui-egui/src/jarvis_anims.rs b/crates/ui-egui/src/jarvis_anims.rs
 new file mode 100644
-index 0000000..403ea32
+index 00000000..403ea32e
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_anims.rs
 @@ -0,0 +1,117 @@
@@ -3960,7 +4009,7 @@ index 0000000..403ea32
 +}
 diff --git a/crates/ui-egui/src/jarvis_assist.rs b/crates/ui-egui/src/jarvis_assist.rs
 new file mode 100644
-index 0000000..82badfb
+index 00000000..82badfb8
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_assist.rs
 @@ -0,0 +1,593 @@
@@ -4559,7 +4608,7 @@ index 0000000..82badfb
 +}
 diff --git a/crates/ui-egui/src/jarvis_audio.rs b/crates/ui-egui/src/jarvis_audio.rs
 new file mode 100644
-index 0000000..df0a5b0
+index 00000000..df0a5b05
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_audio.rs
 @@ -0,0 +1,343 @@
@@ -4908,7 +4957,7 @@ index 0000000..df0a5b0
 +}
 diff --git a/crates/ui-egui/src/jarvis_social.rs b/crates/ui-egui/src/jarvis_social.rs
 new file mode 100644
-index 0000000..e08bb9e
+index 00000000..e08bb9e4
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_social.rs
 @@ -0,0 +1,237 @@
@@ -5151,7 +5200,7 @@ index 0000000..e08bb9e
 +}
 diff --git a/crates/ui-egui/src/jarvis_sounds.rs b/crates/ui-egui/src/jarvis_sounds.rs
 new file mode 100644
-index 0000000..b2cf3aa
+index 00000000..b2cf3aa5
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_sounds.rs
 @@ -0,0 +1,150 @@
@@ -5307,7 +5356,7 @@ index 0000000..b2cf3aa
 +}
 diff --git a/crates/ui-egui/src/jarvis_titles.rs b/crates/ui-egui/src/jarvis_titles.rs
 new file mode 100644
-index 0000000..9c8196e
+index 00000000..9c8196e6
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_titles.rs
 @@ -0,0 +1,365 @@
@@ -5678,7 +5727,7 @@ index 0000000..9c8196e
 +}
 diff --git a/crates/ui-egui/src/jarvis_track.rs b/crates/ui-egui/src/jarvis_track.rs
 new file mode 100644
-index 0000000..f3d11ea
+index 00000000..f3d11ea5
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_track.rs
 @@ -0,0 +1,119 @@
@@ -5803,7 +5852,7 @@ index 0000000..f3d11ea
 +}
 diff --git a/crates/ui-egui/src/jarvis_ui.rs b/crates/ui-egui/src/jarvis_ui.rs
 new file mode 100644
-index 0000000..294da0b
+index 00000000..56511c45
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_ui.rs
 @@ -0,0 +1,1209 @@
@@ -6472,7 +6521,7 @@ index 0000000..294da0b
 +    }
 +    let Some((tag, url)) = st.upd.lock().ok().and_then(|g| g.clone()) else { return };
 +    let mut close = false;
-+    egui::Area::new(egui::Id::new("jarvis_update_banner"))
++    egui::Area::new(egui::Id::unique("jarvis_update_banner"))
 +        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
 +        .order(egui::Order::Foreground)
 +        .show(ctx, |ui| {
@@ -6683,7 +6732,7 @@ index 0000000..294da0b
 +    let Some((name, base)) = app.jarvis_ui.mh_drag.clone() else { return };
 +    let (down, released, pos) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.latest_pos()));
 +    if let Some(p) = pos {
-+        egui::Area::new(egui::Id::new("jarvis_mh_drag")).fixed_pos(p + egui::vec2(14.0, 14.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
++        egui::Area::new(egui::Id::unique("jarvis_mh_drag")).fixed_pos(p + egui::vec2(14.0, 14.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
 +            egui::Frame::popup(ui.style()).show(ui, |ui| {
 +                ui.label(format!("🎞 {name}"));
 +            });
@@ -6983,9 +7032,9 @@ index 0000000..294da0b
 +/// %LOCALAPPDATA%\\JarvisClipper\\impara\\filmcraft (Jarvis Clipper le confronta con le sue proposte).
 +fn learn_snapshot(app: &FilmcraftApp) {
 +    use std::sync::Mutex;
-+    static LAST: Mutex<Option<(std::time::Instant, std::collections::HashMap<String, u64>)>> = Mutex::new(None);
++    static LAST: Mutex<Option<(web_time::Instant, std::collections::HashMap<String, u64>)>> = Mutex::new(None);
 +    let Ok(mut g) = LAST.lock() else { return };
-+    let now = std::time::Instant::now();
++    let now = web_time::Instant::now();
 +    if let Some((t, _)) = g.as_ref() {
 +        if now.duration_since(*t).as_secs() < 20 {
 +            return;
@@ -7018,7 +7067,7 @@ index 0000000..294da0b
 +}
 diff --git a/crates/ui-egui/src/jarvis_vertical.rs b/crates/ui-egui/src/jarvis_vertical.rs
 new file mode 100644
-index 0000000..d68f0ec
+index 00000000..d00f4c91
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_vertical.rs
 @@ -0,0 +1,415 @@
@@ -7217,7 +7266,7 @@ index 0000000..d68f0ec
 +    for c in corners {
 +        ui.painter().rect_filled(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.0, color);
 +    }
-+    let resp = ui.interact(rr.expand(6.0), ui.id().with(("vrect", id)), Sense::drag());
++    let resp = ui.interact(rr.expand(6.0), ui.scope_id().with(("vrect", id)), Sense::drag());
 +    let mut changed = false;
 +    if resp.drag_started()
 +        && let Some(p) = resp.interact_pointer_pos()
@@ -7438,10 +7487,10 @@ index 0000000..d68f0ec
 +#[allow(dead_code)]
 +fn _unused(_: Vec2) {}
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index c3fb34a..87ef12b 100644
+index 65912ba7..b412c4e9 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
-@@ -73,6 +73,15 @@ pub mod state;
+@@ -81,6 +81,15 @@ pub mod state;
  pub mod theme;
  mod theme_favorites;
  pub mod updates_ui;
@@ -7456,8 +7505,8 @@ index c3fb34a..87ef12b 100644
 +pub(crate) mod jarvis_social;
  pub mod widgets;
  
- use std::collections::HashMap;
-@@ -215,6 +224,7 @@ pub struct FilmcraftApp {
+ use std::collections::{HashMap, VecDeque};
+@@ -234,6 +243,7 @@ pub struct FilmcraftApp {
      pub hooks: HostHooks,
      pub dialog: Option<Dialog>,
      pub(crate) updates_rt: updates_ui::Runtime,
@@ -7465,7 +7514,7 @@ index c3fb34a..87ef12b 100644
      pub file_dialogs: panels::file_dialogs::FileDialogState,
      /// The native file dialog the host is showing ([`Self::pick`]).
      native_dialog: Option<native_dialogs::PendingDialog>,
-@@ -351,6 +361,8 @@ pub struct FilmcraftApp {
+@@ -383,6 +393,8 @@ pub struct FilmcraftApp {
      fonts_ready: bool,
      pub integrated_titlebar: bool,
      pub last_timeline_width: f32,
@@ -7475,10 +7524,10 @@ index c3fb34a..87ef12b 100644
      /// `session.state.timeline_views` (see `sync_timeline_view`).
      timeline_view_of: Option<filmcraft_engine::project::ItemId>,
 diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
-index 5f1e294..773f599 100644
+index 6bbce147..0dd8591a 100644
 --- a/crates/ui-egui/src/menus.rs
 +++ b/crates/ui-egui/src/menus.rs
-@@ -117,6 +117,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
+@@ -125,6 +125,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
      uic!("view.theme.medium", "Dark", ["View", "Appearance"], None),
      uic!("view.theme.light", "Light", ["View", "Appearance"], None),
      uic!("view.appearanceMode.next", "Next Appearance Mode", ["View", "Appearance"], None),
@@ -7486,8 +7535,8 @@ index 5f1e294..773f599 100644
      uic!("window.workspace.editing", "Editing", ["Window", "Workspaces"], Some("Alt+Shift+1")),
      uic!("window.workspace.assembly", "Assembly", ["Window", "Workspaces"], Some("Alt+Shift+2")),
      uic!("window.workspace.color", "Color", ["Window", "Workspaces"], Some("Alt+Shift+3")),
-@@ -523,6 +524,10 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
-             app.ui.mode = Mode::Export;
+@@ -705,6 +706,10 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
+             app.set_mode(Mode::Export);
              return Ok(Value::Null);
          }
 +        "jarvis.composerWindow" => {
@@ -7498,10 +7547,10 @@ index 5f1e294..773f599 100644
              let _ = crate::updates_ui::check(app);
              return Ok(serde_json::Value::Null);
 diff --git a/crates/ui-egui/src/panels/export_mode.rs b/crates/ui-egui/src/panels/export_mode.rs
-index b4ae463..0c50b0e 100644
+index 9b38ec98..fc8a3b1f 100644
 --- a/crates/ui-egui/src/panels/export_mode.rs
 +++ b/crates/ui-egui/src/panels/export_mode.rs
-@@ -170,6 +170,40 @@ pub fn export_params(app: &FilmcraftApp) -> Value {
+@@ -172,6 +172,40 @@ pub fn export_params(app: &FilmcraftApp) -> Value {
      p
  }
  
@@ -7542,7 +7591,7 @@ index b4ae463..0c50b0e 100644
  fn sync_sequence(app: &mut FilmcraftApp) {
      let Some(seq) = app.session.state.active_sequence else { return };
      if app.ui.export.for_sequence != Some(seq.0) || app.ui.export.file_name.is_empty() {
-@@ -177,7 +211,8 @@ fn sync_sequence(app: &mut FilmcraftApp) {
+@@ -179,7 +213,8 @@ fn sync_sequence(app: &mut FilmcraftApp) {
          app.ui.export.for_sequence = Some(seq.0);
      }
      if app.ui.export.location.is_empty() {
@@ -7552,7 +7601,7 @@ index b4ae463..0c50b0e 100644
      }
      // As Premiere does: a sequence with In/Out marks exports that range unless another is chosen.
      // Only when the sequence or its marks change, so a Range picked by hand (or `ui.set`) stays.
-@@ -202,6 +237,7 @@ pub(super) fn is_export_busy(app: &FilmcraftApp) -> bool {
+@@ -204,6 +239,7 @@ pub(super) fn is_export_busy(app: &FilmcraftApp) -> bool {
  }
  
  pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -7561,7 +7610,7 @@ index b4ae463..0c50b0e 100644
      let left = Rect::from_min_size(rect.min, vec2(300.0, rect.height()));
      let right = Rect::from_min_max(pos2(rect.max.x - (rect.width() * 0.4).clamp(360.0, 640.0), rect.min.y), rect.max);
 diff --git a/crates/ui-egui/src/panels/export_mode/settings.rs b/crates/ui-egui/src/panels/export_mode/settings.rs
-index 9c8388d..63e72f1 100644
+index a0252401..fbfbf881 100644
 --- a/crates/ui-egui/src/panels/export_mode/settings.rs
 +++ b/crates/ui-egui/src/panels/export_mode/settings.rs
 @@ -273,6 +273,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
@@ -7581,7 +7630,7 @@ index 9c8388d..63e72f1 100644
              }
          });
 diff --git a/crates/ui-egui/src/panels/import_mode.rs b/crates/ui-egui/src/panels/import_mode.rs
-index 4ec9555..26bdaf5 100644
+index 4ec95557..0db3e10a 100644
 --- a/crates/ui-egui/src/panels/import_mode.rs
 +++ b/crates/ui-egui/src/panels/import_mode.rs
 @@ -8,72 +8,189 @@ use crate::FilmcraftApp;
@@ -7664,7 +7713,7 @@ index 4ec9555..26bdaf5 100644
 +    for (i, (title, sub, icon, act, primary)) in acts.into_iter().enumerate() {
 +        let (row, col) = (i / per_row, i % per_row);
 +        let r = Rect::from_min_size(pos2(x0 + col as f32 * (cw + 14.0), top + row as f32 * (ch + 14.0)), vec2(cw, ch));
-+        let resp = ui.interact(r, egui::Id::new(("jhome", i)), Sense::click());
++        let resp = ui.interact(r, egui::Id::unique(("jhome", i)), Sense::click());
 +        app.auto.add(&format!("home.action.{i}"), r, title);
 +        let bg = if primary {
 +            if resp.hovered() { t.accent_hover } else { t.accent }
@@ -7699,7 +7748,7 @@ index 4ec9555..26bdaf5 100644
 +        for (i, path) in recents.iter().enumerate() {
 +            let (row, col) = (i / per, i % per);
 +            let r = Rect::from_min_size(pos2(x0 + col as f32 * (rw + 12.0), y + row as f32 * 68.0), vec2(rw, 58.0));
-+            let resp = ui.interact(r, egui::Id::new(("jhome-rec", i)), Sense::click()).on_hover_text(path.as_str());
++            let resp = ui.interact(r, egui::Id::unique(("jhome-rec", i)), Sense::click()).on_hover_text(path.as_str());
 +            app.auto.add(&format!("home.recent.{i}"), r, path);
 +            p.rect_filled(r, 10.0, if resp.hovered() { t.hover } else { t.tl_header_bg });
 +            p.rect_stroke(r, 10.0, egui::Stroke::new(1.0, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
@@ -7742,7 +7791,7 @@ index 4ec9555..26bdaf5 100644
 +    for (i, (title, tip, tab)) in tools.iter().enumerate() {
 +        let g = p.layout_no_wrap(title.to_string(), Tokens::semibold(13.0), t.text);
 +        let r = Rect::from_min_size(pos2(x, y), vec2(g.size().x + 32.0, 38.0));
-+        let resp = ui.interact(r, egui::Id::new(("jhome-tool", i)), Sense::click()).on_hover_text(*tip);
++        let resp = ui.interact(r, egui::Id::unique(("jhome-tool", i)), Sense::click()).on_hover_text(*tip);
 +        p.rect_filled(r, 19.0, if resp.hovered() { t.hover } else { t.tl_header_bg });
 +        p.rect_stroke(r, 19.0, egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(150, 125, 255, 90)), egui::StrokeKind::Inside);
 +        p.galley(pos2(r.min.x + 16.0, r.center().y - g.size().y / 2.0), g, t.text);
@@ -7830,7 +7879,7 @@ index 4ec9555..26bdaf5 100644
  const RECENT_ROWS: usize = 6;
  const RECENT_ROW_H: f32 = 28.0;
 diff --git a/crates/ui-egui/src/panels/media_browser.rs b/crates/ui-egui/src/panels/media_browser.rs
-index 91bf212..6761268 100644
+index f7c29f53..9327fb50 100644
 --- a/crates/ui-egui/src/panels/media_browser.rs
 +++ b/crates/ui-egui/src/panels/media_browser.rs
 @@ -41,6 +41,42 @@ pub struct MediaBrowserUi {
@@ -7910,7 +7959,7 @@ index 91bf212..6761268 100644
      match entries {
          Ok(entries) => {
              if prefs.view == "thumbnails" {
-@@ -340,7 +391,7 @@ fn node(
+@@ -331,7 +382,7 @@ fn node(
          ui.painter(),
          Rect::from_center_size(pos2(x + 19.0, r.center().y), vec2(13.0, 13.0)),
          icon,
@@ -7919,7 +7968,7 @@ index 91bf212..6761268 100644
      );
      ui.painter().with_clip_rect(r).text(pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, name, Tokens::ui(11.5), t.text);
      let id = if depth == 0 { format!("mediaBrowser.tree.{section}.{name}") } else { format!("mediaBrowser.tree.dir.{path}") };
-@@ -573,7 +624,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Entry], c
+@@ -569,7 +620,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Entry], c
                          "caption" => Icon::Captions,
                          _ => Icon::Sequence,
                      };
@@ -7928,7 +7977,7 @@ index 91bf212..6761268 100644
                      icons::paint(&p, Rect::from_center_size(pos2(cr.min.x + 9.0, cr.center().y), vec2(14.0, 14.0)), icon, col);
                      p.text(pos2(cr.min.x + 22.0, cr.center().y), Align2::LEFT_CENTER, &e.name, Tokens::ui(12.0), t.text);
                  } else {
-@@ -710,7 +761,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Ent
+@@ -706,7 +757,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Ent
                          ui.painter(),
                          Rect::from_center_size(tr.center(), vec2(th_h * 0.6, th_h * 0.6)),
                          Icon::Folder,
@@ -7938,10 +7987,10 @@ index 91bf212..6761268 100644
                  } else {
                      let visible = ui.is_rect_visible(tr);
 diff --git a/crates/ui-egui/src/panels/monitor.rs b/crates/ui-egui/src/panels/monitor.rs
-index a8de6e0..97dd4f9 100644
+index 774a36d6..3c987f99 100644
 --- a/crates/ui-egui/src/panels/monitor.rs
 +++ b/crates/ui-egui/src/panels/monitor.rs
-@@ -399,6 +399,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
+@@ -412,6 +412,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
              crate::panels::graphics::monitor_overlay(app, ui, pic, frame_size);
              crate::panels::masks::monitor_overlay(app, ui, pic, frame_size);
              crate::panels::motion_path::monitor_overlay(app, ui, pic, frame_size);
@@ -7949,7 +7998,7 @@ index a8de6e0..97dd4f9 100644
              crate::panels::transform_handles::monitor_overlay(app, ui, pic, frame_size);
          }
      }
-@@ -1085,6 +1086,13 @@ const TRANSPORT_BUTTON: f32 = 28.0;
+@@ -1101,6 +1102,13 @@ const TRANSPORT_BUTTON: f32 = 28.0;
  fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: Rect, which: Which) {
      let t = app.tokens;
      let src = which == Which::Source;
@@ -7964,7 +8013,7 @@ index a8de6e0..97dd4f9 100644
          vec![
              (Icon::Marker, "markers.add", tl!("Add Marker (M)")),
 diff --git a/crates/ui-egui/src/panels/text.rs b/crates/ui-egui/src/panels/text.rs
-index 043992c..65784d0 100644
+index b245b31d..1b80d401 100644
 --- a/crates/ui-egui/src/panels/text.rs
 +++ b/crates/ui-egui/src/panels/text.rs
 @@ -572,12 +572,19 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -8064,10 +8113,18 @@ index 043992c..65784d0 100644
      app.session.transcriber.is_some() || filmcraft_engine::transcript::speech_available()
  }
 diff --git a/crates/ui-egui/src/panels/timeline.rs b/crates/ui-egui/src/panels/timeline.rs
-index 13b90a6..3e22b6a 100644
+index 13b90a6d..108b3a66 100644
 --- a/crates/ui-egui/src/panels/timeline.rs
 +++ b/crates/ui-egui/src/panels/timeline.rs
-@@ -308,6 +308,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -48,6 +48,7 @@ use interact::{interact, move_transition_preview, preview_drag};
+ #[cfg(test)]
+ use layout::new_track_at;
+ pub(crate) use layout::reveal_playhead;
++#[cfg(test)]
+ use layout::video_row_tops;
+ pub use layout::{Layout, Row, max_scroll, min_pps, scroll_to_reveal, timeline_extent, zoom_about};
+ #[cfg(test)]
+@@ -308,6 +309,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
      let content = Rect::from_min_max(pos2(rect.min.x + header_w, rect.min.y + TOP_H), pos2(rect.max.x - SCROLLBAR_H, rect.max.y - SCROLLBAR_H));
      let ruler = Rect::from_min_max(pos2(content.min.x, rect.min.y + TOP_H - RULER_H), pos2(content.max.x, rect.min.y + TOP_H));
      app.last_timeline_width = content.width();
@@ -8075,7 +8132,7 @@ index 13b90a6..3e22b6a 100644
      let painter = ui.painter().clone();
      painter.rect_filled(rect, 0.0, t.panel_bg);
  
-@@ -330,19 +331,33 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -330,19 +332,33 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
      let ah = app.ui.timeline.audio_track_h;
      let mut rows = Vec::new();
      let nv = seq.video_tracks.len();
@@ -8116,10 +8173,73 @@ index 13b90a6..3e22b6a 100644
      let layout = Layout { content, ruler, rows: rows.clone(), pps, scroll, split_y, v_scroll, a_scroll };
      app.tl.layout = Some(layout.clone());
 diff --git a/crates/ui-egui/src/panels/timeline/headers.rs b/crates/ui-egui/src/panels/timeline/headers.rs
-index 4cc5973..7a65dc1 100644
+index 99ac1579..a917d5e3 100644
 --- a/crates/ui-egui/src/panels/timeline/headers.rs
 +++ b/crates/ui-egui/src/panels/timeline/headers.rs
-@@ -183,8 +183,12 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
+@@ -162,9 +162,59 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
+         }
+         // 4. upper line icons
+         header_line_buttons(app, ui, seq, r, tr, visible, hrect, &label, t, &mut actions, &mut vo_action);
+-        // 5. name on the lower line (or inline when short)
+-        if hrect.height() >= 40.0 {
+-            p.text(pos2(hrect.min.x + 94.0, hrect.min.y + 34.0), Align2::LEFT_CENTER, &tr.name, Tokens::ui(11.0), t.text_dim);
++        // 5. name on the lower line (or inline when short); double-click it, or Rename… in the
++        // header menu, to type a new one (Enter or a click elsewhere keeps it, Escape cancels)
++        let rid = super::menus::rename_id();
++        let renaming = ui.ctx().data(|d| d.get_temp::<Option<(u64, String, bool)>>(rid)).flatten().filter(|x| x.0 == r.track.0);
++        let name_rect = if hrect.height() >= 40.0 {
++            Rect::from_min_max(pos2(hrect.min.x + 90.0, hrect.min.y + 26.0), pos2(hrect.max.x - 4.0, hrect.min.y + 42.0))
++        } else {
++            Rect::from_min_max(pos2(hrect.min.x + 90.0, hrect.min.y + 2.0), pos2(hrect.max.x - 4.0, hrect.max.y - 2.0))
++        };
++        if let Some((id, mut text, focus)) = renaming {
++            // in a layer of its own above the Timeline, which keeps the keyboard for its shortcuts
++            let w = name_rect.width().max(150.0);
++            let resp = egui::Area::new(egui::Id::unique(("rename-track-area", id)))
++                .fixed_pos(name_rect.min)
++                .order(egui::Order::Foreground)
++                .show(ui.ctx(), |ui| ui.add_sized(vec2(w, name_rect.height().clamp(18.0, 22.0)), egui::TextEdit::singleline(&mut text).font(Tokens::ui(11.0)).id(egui::Id::unique(("rename-track-edit", id)))))
++                .inner;
++            app.auto.add(&format!("timeline.track.{label}.rename"), name_rect, "Track name");
++            // keep asking for the keyboard until the field has it: closing the header menu hands
++            // focus back to the header for a frame or two
++            let mut focus = focus;
++            if focus {
++                if resp.has_focus() {
++                    focus = false;
++                } else {
++                    resp.request_focus();
++                    ui.ctx().request_repaint();
++                }
++                let mut st = egui::text_edit::TextEditState::load(ui.ctx(), resp.id).unwrap_or_default();
++                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
++                st.store(ui.ctx(), resp.id);
++            }
++            let (enter, esc) = (ui.input(|i| i.key_pressed(egui::Key::Enter)), crate::framework::escape_pressed(ui.ctx()));
++            if esc {
++                ui.ctx().data_mut(|d| d.insert_temp::<Option<(u64, String, bool)>>(rid, None));
++            } else if enter || (resp.lost_focus() && !focus) {
++                let name = text.trim().to_string();
++                if !name.is_empty() && name != tr.name {
++                    actions.push(("timeline.setTrack".into(), json!({"track": id, "name": name})));
++                }
++                ui.ctx().data_mut(|d| d.insert_temp::<Option<(u64, String, bool)>>(rid, None));
++            } else {
++                ui.ctx().data_mut(|d| d.insert_temp(rid, Some((id, text, focus))));
++            }
++        } else {
++            if hrect.height() >= 40.0 {
++                p.text(pos2(hrect.min.x + 94.0, hrect.min.y + 34.0), Align2::LEFT_CENTER, &tr.name, Tokens::ui(11.0), t.text_dim);
++            }
++            if hrect.height() >= 40.0
++                && ui.interact(name_rect.intersect(visible), egui::Id::unique(("trackname", r.track.0)), Sense::click()).on_hover_text(tl!("Double-click to rename")).double_clicked()
++            {
++                ui.ctx().data_mut(|d| d.insert_temp(rid, Some((r.track.0, tr.name.clone(), true))));
++            }
+         }
+         // resize track height by dragging the header's bottom edge, or the outer edge of the top video
+         // track or the last audio track, which also reaches into the empty space past it
+@@ -184,8 +234,12 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
              }
              if eresp.dragged() {
                  let d = eresp.drag_delta().y * if r.kind == TrackKind::Video { -1.0 } else { 1.0 };
@@ -8134,7 +8254,7 @@ index 4cc5973..7a65dc1 100644
              }
          }
          let resp = ui.interact(
-@@ -193,6 +197,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
+@@ -194,6 +248,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
              Sense::click(),
          );
          if resp.double_clicked() {
@@ -8143,7 +8263,7 @@ index 4cc5973..7a65dc1 100644
              *h = if *h < 50.0 { 64.0 } else { 30.0 };
          }
 diff --git a/crates/ui-egui/src/panels/timeline/interact.rs b/crates/ui-egui/src/panels/timeline/interact.rs
-index 7eb176f..c7fa3db 100644
+index 8c940a83..633b6741 100644
 --- a/crates/ui-egui/src/panels/timeline/interact.rs
 +++ b/crates/ui-egui/src/panels/timeline/interact.rs
 @@ -192,8 +192,21 @@ fn move_is_locked(seq: &Sequence, clips: &[ClipId], delta: i32) -> bool {
@@ -8169,7 +8289,7 @@ index 7eb176f..c7fa3db 100644
          return Some(tid);
      }
      for tracks in [&seq.video_tracks, &seq.audio_tracks] {
-@@ -279,6 +292,14 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
+@@ -284,6 +297,14 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
          && let Some(p) = ctx.pointer_hover_pos()
      {
          let w = wheel_input(&ctx);
@@ -8184,7 +8304,7 @@ index 7eb176f..c7fa3db 100644
          if (w.pinch - 1.0).abs() > 1e-4 || (w.alt && w.delta.y != 0.0) {
              let f = if (w.pinch - 1.0).abs() > 1e-4 { w.pinch as f64 } else { (1.0_f64 + w.delta.y as f64 * 0.01).clamp(0.5, 2.0) };
              let anchor_t = layout.tick_at(p.x).seconds();
-@@ -286,7 +307,8 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
+@@ -291,7 +312,8 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
              v.target_pps = (v.target_pps * f).clamp(min_pps(seq.duration().seconds(), app.last_timeline_width), 24_000.0);
              app.tl.zoom_anchor = Some((anchor_t, p.x));
          } else if w.delta != egui::Vec2::ZERO {
@@ -8194,7 +8314,7 @@ index 7eb176f..c7fa3db 100644
              let sideways = if w.delta.x.abs() > w.delta.y.abs() {
                  Some(w.delta.x)
              } else if wheel_sideways || w.shift {
-@@ -723,6 +745,7 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
+@@ -728,6 +750,7 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
                      (Some(c), Some(s)) if c.kind == s.kind => c.index as i32 - s.index as i32,
                      _ => 0,
                  };
@@ -8202,7 +8322,7 @@ index 7eb176f..c7fa3db 100644
                  if move_is_locked(seq, &clips, track_delta) {
                      ctx.set_cursor_icon(CursorIcon::NotAllowed);
                      Some(Drag::Move { clips, grab_tick, start_track, offset: Tick::ZERO, track_delta: 0, new_track: None, copy: mods.alt })
-@@ -873,7 +896,9 @@ fn commit_drag(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Respons
+@@ -878,7 +901,9 @@ fn commit_drag(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Respons
              let r = match d {
                  Drag::Move { clips, offset, track_delta, new_track, copy, .. } if offset != Tick::ZERO || track_delta != 0 || new_track.is_some() => {
                      // #1104: dropped past the last track, the clips go onto a new one
@@ -8213,10 +8333,10 @@ index 7eb176f..c7fa3db 100644
                      let mut seen = std::collections::HashSet::new();
                      let moves: Vec<Value> = clips
                          .iter()
-@@ -1407,6 +1432,10 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
+@@ -1429,6 +1454,10 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
              let picked: Vec<&filmcraft_project::TrackItem> = sel.iter().filter_map(|c| seq.find_item(*c).map(|(_, it)| it)).collect();
              let all_enabled = !picked.is_empty() && picked.iter().all(|it| it.enabled);
-             let linked = picked.iter().any(|it| it.link.is_some());
+             let linked = filmcraft_engine::commands::link_unlinks(&app.session, &sel);
 +            crate::jarvis_ui::caption_menu(app, &ctx, ui);
 +            ui.separator();
 +            crate::jarvis_ui::tools_menu(app, &ctx, ui);
@@ -8224,8 +8344,104 @@ index 7eb176f..c7fa3db 100644
              let mut first = true;
              for group in CLIP_MENU {
                  if !std::mem::take(&mut first) {
+diff --git a/crates/ui-egui/src/panels/timeline/layout.rs b/crates/ui-egui/src/panels/timeline/layout.rs
+index 2ca2b025..7fb9b240 100644
+--- a/crates/ui-egui/src/panels/timeline/layout.rs
++++ b/crates/ui-egui/src/panels/timeline/layout.rs
+@@ -82,6 +82,7 @@ pub(super) fn new_track_at(seq: &Sequence, layout: &Layout, y: f32, vh: f32, ah:
+ /// tracks stack upward; `v_scroll` (clamped here) shifts them up. Also gives the largest `v_scroll`.
+ /// The scroll range includes one empty track's height above the top track: without it, tracks that
+ /// fill the area leave no space where a drop adds a new one (#1522).
++#[cfg(test)]
+ pub(super) fn video_row_tops(area: Rect, n: usize, vh: f32, v_scroll: &mut f32) -> (Vec<f32>, f32) {
+     let total = (n + 1) as f32 * vh;
+     let v_off = (area.height() - total).max(0.0);
+diff --git a/crates/ui-egui/src/panels/timeline/menus.rs b/crates/ui-egui/src/panels/timeline/menus.rs
+index 72e113d6..706aab15 100644
+--- a/crates/ui-egui/src/panels/timeline/menus.rs
++++ b/crates/ui-egui/src/panels/timeline/menus.rs
+@@ -195,6 +195,14 @@ pub(super) fn ruler_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut e
+ /// Sequence ▸ Add Tracks… / Delete Tracks… (#1117). The command picked goes to `picked`; automation
+ /// ids `timeline.track.<V1|A1…>.menu.<item>`.
+ fn track_header_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, label: &str, track: TrackId, video: bool, picked: &mut Option<(String, Value)>) {
++    // Jarvis: rename the track, as in the track header menu of other editors
++    let rename = ui.button(tl!("Rename…"));
++    app.auto.add(&format!("timeline.track.{label}.menu.rename"), rename.rect, tl!("Rename…"));
++    if rename.clicked() {
++        *picked = Some(("jarvis.renameTrack".to_string(), json!({"track": track.0})));
++        ui.close();
++    }
++    ui.separator();
+     let mut item = |ui: &mut egui::Ui, key: &str, text: &str, command: &str, params: Value| {
+         let button = ui.add_enabled(app.session.is_enabled(command), egui::Button::new(text));
+         app.auto.add(&format!("timeline.track.{label}.menu.{key}"), button.rect, text);
+@@ -232,6 +240,14 @@ pub(super) fn track_header_popup(
+ 
+ /// Runs the command picked in a track header's menu, if any.
+ pub(super) fn run_track_menu(app: &mut FilmcraftApp, ui: &egui::Ui, picked: Option<(String, Value)>) {
++    if let Some((cmd, params)) = &picked
++        && cmd == "jarvis.renameTrack"
++    {
++        let id = params["track"].as_u64().unwrap_or(0);
++        let name = app.session.active_sequence().and_then(|q| q.track(TrackId(id)).map(|t| t.name.clone())).unwrap_or_default();
++        ui.ctx().data_mut(|d| d.insert_temp(rename_id(), Some((id, name, true))));
++        return;
++    }
+     if let Some((cmd, params)) = picked
+         && let Err(e) = crate::menus::invoke(app, &ui.ctx().clone(), &cmd, params)
+     {
+@@ -302,3 +318,8 @@ pub(super) fn multicam_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, picked: &
+         ui.close();
+     }
+ }
++
++/// Jarvis: the track being renamed in its header: (track id, text, focus on the next frame).
++pub(super) fn rename_id() -> egui::Id {
++    egui::Id::unique("jarvis-rename-track")
++}
+diff --git a/crates/ui-egui/src/panels/timeline/ruler.rs b/crates/ui-egui/src/panels/timeline/ruler.rs
+index 979b286d..c60fd26e 100644
+--- a/crates/ui-egui/src/panels/timeline/ruler.rs
++++ b/crates/ui-egui/src/panels/timeline/ruler.rs
+@@ -57,10 +57,12 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
+     // toolbar: 30 × 30 buttons, "on" = #4b4b4b fill
+     let mut x = rect.min.x + 12.0;
+     let y = rect.min.y + 26.0;
+-    let toggles: [(Icon, &str, bool, bool, &str); 6] = [
++    let toggles: [(Icon, &str, bool, bool, &str); 7] = [
+         (Icon::Nest, "nest", !app.session.state.sequences_as_clips, true, tl!("Insert and overwrite sequences as nests or individual clips")),
+         (Icon::Magnet, "snap", app.session.state.snapping, true, tl!("Snap in Timeline (S)")),
+         (Icon::Link, "linked", app.session.state.linked_selection, true, tl!("Linked Selection")),
++        // Jarvis: la selezione segue la testina, a portata di clic (anche nel pannello Strumenti)
++        (Icon::Marker, "follow", app.session.state.selection_follows_playhead, true, "La selezione segue la testina (clic per accendere/spegnere)"),
+         (Icon::Captions, "captions", false, false, tl!("Caption track options")),
+         (Icon::Marker, "marker", false, false, tl!("Add Marker (M)")),
+         (Icon::Wrench, "settings", false, false, tl!("Timeline Display Settings")),
+@@ -74,12 +76,21 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
+         } else if resp.hovered() {
+             p.rect_filled(r, 4.0, t.hover);
+         }
+-        icons::paint(&p, r.shrink(7.0), icon, if toggle && on { t.text } else { t.text_dim });
++        if key == "follow" {
++            let col = if on { t.text } else { t.text_dim };
++            let c = r.center();
++            p.rect_stroke(Rect::from_center_size(c + vec2(0.0, 2.0), vec2(16.0, 8.0)), 2.0, Stroke::new(1.5, col), egui::StrokeKind::Middle);
++            let red = Color32::from_rgb(255, 70, 90);
++            p.line_segment([c + vec2(1.0, -8.0), c + vec2(1.0, 9.0)], Stroke::new(2.0, red));
++        } else {
++            icons::paint(&p, r.shrink(7.0), icon, if toggle && on { t.text } else { t.text_dim });
++        }
+         if resp.clicked() {
+             let _ = match key {
+                 "nest" => app.session.execute("sequence.nestSequences", json!({})),
+                 "snap" => app.session.execute("sequence.snap", json!({})),
+                 "linked" => app.session.execute("sequence.linkedSelection", json!({})),
++                "follow" => app.session.execute("sequence.selectionFollowsPlayhead", json!({"on": !on})),
+                 // through the menu path, so a marker under the playhead opens instead of stacking
+                 "marker" => {
+                     if let Err(e) = crate::menus::invoke(app, ui.ctx(), "markers.add", json!({"target": "program"})) {
 diff --git a/crates/ui-egui/src/panels/tools.rs b/crates/ui-egui/src/panels/tools.rs
-index 64911c2..ba607c9 100644
+index 64911c27..ba607c9d 100644
 --- a/crates/ui-egui/src/panels/tools.rs
 +++ b/crates/ui-egui/src/panels/tools.rs
 @@ -62,8 +62,37 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -8268,7 +8484,7 @@ index 64911c2..ba607c9 100644
          let r = Rect::from_min_size(at, vec2(SIZE, SIZE));
          let tip = tooltip(app, current);
 diff --git a/crates/ui-egui/src/panels/transform_handles.rs b/crates/ui-egui/src/panels/transform_handles.rs
-index a06589d..a3c8751 100644
+index a06589d2..a3c87514 100644
 --- a/crates/ui-egui/src/panels/transform_handles.rs
 +++ b/crates/ui-egui/src/panels/transform_handles.rs
 @@ -616,6 +616,220 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
@@ -8493,7 +8709,7 @@ index a06589d..a3c8751 100644
  mod tests {
      use super::*;
 diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
-index e3a7852..7a2ca97 100644
+index 29c42c5e..935192ea 100644
 --- a/crates/ui-egui/src/state.rs
 +++ b/crates/ui-egui/src/state.rs
 @@ -189,6 +189,9 @@ pub struct TimelineView {
@@ -8515,10 +8731,10 @@ index e3a7852..7a2ca97 100644
              show_thumbnails: true,
              thumbnail_mode: ThumbnailMode::Head,
 diff --git a/packaging/windows/package.ps1 b/packaging/windows/package.ps1
-index 0569139..2de011f 100644
+index 67cdd5da..12f5a464 100644
 --- a/packaging/windows/package.ps1
 +++ b/packaging/windows/package.ps1
-@@ -63,7 +63,7 @@ if (-not $SkipBuild) {
+@@ -80,7 +80,7 @@ if (-not $SkipBuild) {
    # Fail the build (rather than warn) if the icon/VERSIONINFO can't be embedded.
    $env:FILMCRAFT_REQUIRE_WINRES = '1'
    # Official packages include Kokoro natural voices (downloaded on first use). #2318 #3773
