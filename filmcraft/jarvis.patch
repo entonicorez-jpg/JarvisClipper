@@ -347,10 +347,10 @@ index 44399e4..995d2e4 100644
      v.extend(crate::remix::commands());
 diff --git a/crates/engine/src/jarvis.rs b/crates/engine/src/jarvis.rs
 new file mode 100644
-index 0000000..0d3d683
+index 0000000..c694795
 --- /dev/null
 +++ b/crates/engine/src/jarvis.rs
-@@ -0,0 +1,2957 @@
+@@ -0,0 +1,3106 @@
 +//! Jarvis Composer: sottotitoli animati stile AutoCut, preset di transizioni ed effetti sulle clip
 +//! (FilmCraft Jarvis, build di JarvisClipper). Comandi `jarvis.*`.
 +
@@ -1371,6 +1371,7 @@ index 0000000..0d3d683
 +            Ok(json!({"sfx": n}))
 +        }),
 +        spec("jarvis.composerItem", "Jarvis: Transizione Premiere Composer", r#"{"path":str,"time":ticks?,"scope":"playhead|selection|all"?,"sfx":bool?,"sfxGain":f?}"#, mh_apply),
++        spec("jarvis.verticalLayout", "Jarvis: Impagina verticale", r#"{"clips":[id]?,"cam":{x,y,w,h}?,"game":{x,y,w,h}?,"split":f?,"margin":f?,"bg":"game|cam|none"?,"blur":f?,"dim":f?,"cam_pos":"top|bottom"?,"cam_fill":bool?}"#, vertical_layout),
 +        spec("jarvis.makeShort", "Jarvis: Trasforma in short", r#"{"layout":{"cam":{x,y,w,h}?,"game":{x,y,w,h},"split":f?,"margin":f?},"bg":"game|cam|none"?}"#, make_short),
 +        spec("jarvis.animate", "Jarvis: Animazione entrata/uscita", r#"{"in":str?,"out":str?,"framesIn":n?,"framesOut":n?,"sfx":bool?,"sfxGain":f?}"#, clip_animate),
 +        spec("jarvis.placeStems", "Jarvis: Voce e musica separate", r#"{"items":[{"clip":id,"voice":str,"music":str}]}"#, place_stems),
@@ -2779,6 +2780,7 @@ index 0000000..0d3d683
 +    if let Some(m) = it.effect_mut("motion") {
 +        let (dx, dy) = (x + w / 2.0 - sw / 2.0, y + h / 2.0 - sh / 2.0);
 +        m.params.insert("scale".into(), Param::new(ParamValue::Float(k * 100.0)));
++        m.params.insert("anchor".into(), Param::new(ParamValue::Vec2(Vec2::new(sw / 2.0, sh / 2.0))));
 +        m.params.insert("position".into(), Param::new(ParamValue::Vec2(Vec2::new(cx - dx * k, cy - dy * k))));
 +    }
 +}
@@ -3307,6 +3309,153 @@ index 0000000..0d3d683
 +    }
 +    let n_sfx = if sounds.is_empty() { 0 } else { place_sfx(s, sounds, -4.0)? };
 +    Ok(json!({"layers": n_layers, "sfx": n_sfx, "zooms": n_zoom}))
++}
++
++// ---------------------------------------------------------------- Impagina verticale (nella sequenza aperta)
++// Il video orizzontale messo in una sequenza verticale diventa: GIOCO (la clip stessa) in basso,
++// SFONDO SFUMATO dietro alla cam e CAM sopra, su due tracce sopra quella della clip.
++
++const VL_BG: &str = "Sfondo Jarvis";
++const VL_CAM: &str = "Cam Jarvis";
++
++/// Le clip video orizzontali (con file) selezionate nella sequenza aperta.
++pub fn vertical_targets(s: &Session) -> Vec<(ClipId, filmcraft_project::ItemId, f64, f64)> {
++    let Some(q) = s.active_sequence() else { return Vec::new() };
++    q.video_tracks
++        .iter()
++        .flat_map(|t| t.items.iter())
++        .filter(|it| s.state.selection.contains(&it.id))
++        .filter_map(|it| {
++            let (_, m, _) = s.project.resolve_media(it.item)?;
++            let filmcraft_project::MediaRef::File { .. } = &m.media else { return None };
++            let v = m.info.video.as_ref()?;
++            Some((it.id, it.item, v.width as f64, v.height as f64))
++        })
++        .collect()
++}
++
++fn vertical_layout(s: &mut Session, p: &Value) -> Result<Value> {
++    let cmd = "jarvis.verticalLayout";
++    let rect = |k: &str| -> Option<(f64, f64, f64, f64)> {
++        let r = p.get(k)?;
++        let v = (r["x"].as_f64()?, r["y"].as_f64()?, r["w"].as_f64()?, r["h"].as_f64()?);
++        (v.2 > 4.0 && v.3 > 4.0).then_some(v)
++    };
++    let cam = rect("cam");
++    let game = rect("game");
++    let split = p["split"].as_f64().unwrap_or(0.4).clamp(0.15, 0.75);
++    let margin = p["margin"].as_f64().unwrap_or(0.04).clamp(0.0, 0.25);
++    let bg = str_p(p, "bg").unwrap_or("game").to_string();
++    let blur = p["blur"].as_f64().unwrap_or(60.0).clamp(0.0, 300.0);
++    let dim = p["dim"].as_f64().unwrap_or(-10.0).clamp(-80.0, 30.0);
++    let cam_bottom = str_p(p, "cam_pos") == Some("bottom");
++    let cam_fill = p["cam_fill"].as_bool().unwrap_or(false);
++    let ids: Vec<ClipId> = match p["clips"].as_array() {
++        Some(a) => a.iter().filter_map(|v| v.as_u64().map(ClipId)).collect(),
++        None => vertical_targets(s).into_iter().map(|t| t.0).collect(),
++    };
++    if ids.is_empty() {
++        return Err(bad(cmd, "seleziona il video nella timeline"));
++    }
++    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
++    let mut out = 0usize;
++    let mut new_ids: Vec<u64> = Vec::new();
++    let res = s.edit("Impagina verticale (Jarvis)", |pr, _st| {
++        let (ow, oh, rate) = {
++            let q = pr.sequence(seq_id).ok_or(EngineError::NoSequence)?;
++            (q.settings.width as f64, q.settings.height as f64, q.settings.frame_rate)
++        };
++        let cam_h = if cam.is_some() { (oh * split / 2.0).round() * 2.0 } else { 0.0 };
++        let game_h = oh - cam_h;
++        // centri verticali delle due zone
++        let (cam_cy, game_cy) = if cam_bottom { (game_h + cam_h / 2.0, game_h / 2.0) } else { (cam_h / 2.0, cam_h + game_h / 2.0) };
++        for id in &ids {
++            let q = pr.sequence(seq_id).ok_or(EngineError::NoSequence)?;
++            let Some((ti, orig)) = q.video_tracks.iter().enumerate().find_map(|(i, t)| t.items.iter().find(|it| it.id == *id).map(|it| (i, it.clone()))) else { continue };
++            let Some((_, m, _)) = pr.resolve_media(orig.item) else { continue };
++            let Some(v) = m.info.video.as_ref() else { continue };
++            let (sw, sh) = (v.width as f64, v.height as f64);
++            let game_r = game.unwrap_or((0.0, 0.0, sw, sh));
++            // effetti da tenere sulle copie (colore ecc.), senza ritaglio e movimento vecchi
++            let keep: Vec<_> = orig.effects.iter().filter(|e| e.effect != "crop").cloned().collect();
++            let fresh = |pr: &mut filmcraft_project::Project, name: &str| -> Option<filmcraft_project::TrackItem> {
++                let mut c = pr.make_track_item(orig.item, TrackKind::Video, orig.start, TimeRange::new(orig.source_in, orig.duration), rate)?;
++                c.speed = orig.speed;
++                c.name = name.into();
++                // gli effetti di base nuovi (movimento pulito), più quelli in più della clip (colore ecc.)
++                let base: Vec<String> = c.effects.iter().map(|e| e.effect.to_string()).collect();
++                c.effects.extend(keep.iter().filter(|e| !base.contains(&e.effect.to_string())).cloned());
++                Some(c)
++            };
++            // GIOCO: la clip stessa, rifatta pulita (stesso id, stesso collegamento con l'audio)
++            let Some(mut g) = fresh(pr, "GIOCO") else { continue };
++            g.id = orig.id;
++            g.link = orig.link;
++            g.label = orig.label;
++            g.enabled = orig.enabled;
++            let gr = rect_aspect(game_r, ow / game_h, sw, sh);
++            place_rect(&mut g, gr, sw, sh, ow, game_h, ow / 2.0, game_cy, true);
++            let mut extra: Vec<(&str, filmcraft_project::TrackItem)> = Vec::new();
++            if let Some(cr) = cam {
++                if bg != "none" && !cam_fill {
++                    if let Some(mut b) = fresh(pr, "SFONDO SFUMATO") {
++                        let br = rect_aspect(if bg == "cam" { cr } else { game_r }, ow / cam_h, sw, sh);
++                        place_rect(&mut b, br, sw, sh, ow, cam_h, ow / 2.0, cam_cy, true);
++                        if blur > 0.0
++                            && let Some(mut e) = fx_instance("gaussian_blur")
++                        {
++                            e.params.insert("blurriness".into(), Param::new(ParamValue::Float(blur)));
++                            e.params.insert("repeat_edge".into(), Param::new(ParamValue::Bool(true)));
++                            b.effects.push(e);
++                        }
++                        if dim.abs() > 0.01
++                            && let Some(mut e) = fx_instance("brightness_contrast")
++                        {
++                            e.params.insert("brightness".into(), Param::new(ParamValue::Float(dim)));
++                            b.effects.push(e);
++                        }
++                        extra.push((VL_BG, b));
++                    }
++                }
++                if let Some(mut c) = fresh(pr, "CAM") {
++                    if cam_fill || bg == "none" {
++                        place_rect(&mut c, rect_aspect(cr, ow / cam_h, sw, sh), sw, sh, ow, cam_h, ow / 2.0, cam_cy, true);
++                    } else {
++                        place_rect(&mut c, cr, sw, sh, ow * (1.0 - 2.0 * margin), cam_h * (1.0 - 2.0 * margin), ow / 2.0, cam_cy, false);
++                    }
++                    extra.push((VL_CAM, c));
++                }
++            }
++            let range = (orig.start, orig.start + orig.duration);
++            let mut tids = vec![TrackId(pr.alloc_id()), TrackId(pr.alloc_id())];
++            let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
++            if let Some(it) = q.video_tracks[ti].items.iter_mut().find(|it| it.id == orig.id) {
++                *it = g;
++            }
++            // le copie vanno sulle tracce subito sopra, se lì c'è posto; se no, in tracce nuove
++            let mut at = ti + 1;
++            for (name, mut c) in extra {
++                let free = |t: &Track| !t.items.iter().any(|x| x.start < range.1 && x.start + x.duration > range.0);
++                let ok = q.video_tracks.get(at).is_some_and(|t| t.name == name && free(t));
++                if !ok {
++                    let tid = tids.pop().unwrap_or(TrackId(c.id.0 ^ 0x5a5a_0000_0000));
++                    q.video_tracks.insert(at, Track::new(tid, TrackKind::Video, name.to_string()));
++                }
++                new_ids.push(c.id.0);
++                q.video_tracks[at].items.push(c);
++                q.video_tracks[at].sort();
++                at += 1;
++            }
++            q.check().map_err(EngineError::Other)?;
++            out += 1;
++        }
++        Ok(())
++    });
++    res?;
++    if out == 0 {
++        return Err(bad(cmd, "nessuna clip video da impaginare"));
++    }
++    Ok(json!({"clips": out, "new": new_ids}))
 +}
 diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
 index cead3c7..3d04cce 100644
@@ -4410,10 +4559,10 @@ index 0000000..82badfb
 +}
 diff --git a/crates/ui-egui/src/jarvis_audio.rs b/crates/ui-egui/src/jarvis_audio.rs
 new file mode 100644
-index 0000000..af52c96
+index 0000000..df0a5b0
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_audio.rs
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,343 @@
 +//! Jarvis: musica sotto la voce.
 +//! - "Abbassa la musica quando parlo": le clip selezionate diventano Musica con il ducking di
 +//!   Essential Sound contro tutto il resto (la voce), e si generano i keyframe del volume.
@@ -4574,12 +4723,16 @@ index 0000000..af52c96
 +    let v = match r {
 +        Ok(v) => v,
 +        Err(e) => {
-+            app.ui.status = format!("⚠ {}: {e}", match kind { "proxy" => "Proxy", "track" => "Effetti AI", "short" => "Short", _ => "Separazione" });
++            app.ui.status = format!("⚠ {}: {e}", match kind { "proxy" => "Proxy", "track" => "Effetti AI", "short" => "Short", "vlayout" => "Trova la cam", _ => "Separazione" });
 +            return;
 +        }
 +    };
 +    if kind == "proxy" {
 +        proxies_done(app, &v);
++        return;
++    }
++    if kind == "vlayout" {
++        crate::jarvis_vertical::found(app, &v);
 +        return;
 +    }
 +    if kind == "track" {
@@ -5650,10 +5803,10 @@ index 0000000..f3d11ea
 +}
 diff --git a/crates/ui-egui/src/jarvis_ui.rs b/crates/ui-egui/src/jarvis_ui.rs
 new file mode 100644
-index 0000000..f470f36
+index 0000000..294da0b
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_ui.rs
-@@ -0,0 +1,1196 @@
+@@ -0,0 +1,1209 @@
 +//! Jarvis Composer: finestra con sottotitoli animati, transizioni ed effetti (FilmCraft Jarvis).
 +
 +use serde_json::{Value, json};
@@ -5703,6 +5856,8 @@ index 0000000..f470f36
 +    /// finestra "Effetti AI sugli oggetti"
 +    pub(crate) track_win: bool,
 +    pub(crate) track_prompt: String,
++    /// finestra "Impagina verticale"
++    pub(crate) vert: crate::jarvis_vertical::Vert,
 +    /// aggiornamento: controllo fatto, versione nuova (tag, url), scartato
 +    upd_checked: bool,
 +    upd: std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>,
@@ -5760,6 +5915,7 @@ index 0000000..f470f36
 +            sep: None,
 +            track_win: false,
 +            track_prompt: String::new(),
++            vert: Default::default(),
 +            upd_checked: false,
 +            upd: Default::default(),
 +            upd_dismissed: false,
@@ -5792,6 +5948,8 @@ index 0000000..f470f36
 +    crate::jarvis_assist::poll(app, ctx);
 +    crate::jarvis_audio::poll(app, ctx);
 +    crate::jarvis_track::window(app, ctx);
++    crate::jarvis_vertical::watch(app);
++    crate::jarvis_vertical::window(app, ctx);
 +    learn_snapshot(app);
 +    composer_drag(app, ctx);
 +    if !app.jarvis_ui.presets_checked {
@@ -6754,6 +6912,14 @@ index 0000000..f470f36
 +        app.jarvis_ui.track_win = true;
 +        ui.close();
 +    }
++    if ui.button("📐 Impagina verticale (cam, sfondo sfocato, gioco)…").on_hover_text("Le clip selezionate (o tutti i video della sequenza): scegli dove sta la cam e il gioco, e Jarvis li impagina in verticale").clicked() {
++        let mut ids: Vec<u64> = filmcraft_engine::jarvis::vertical_targets(&app.session).into_iter().map(|t| t.0.0).collect();
++        if ids.is_empty() {
++            ids = app.session.active_sequence().map(|q| q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| !["GIOCO", "CAM", "SFONDO SFUMATO"].contains(&it.name.as_str()) && app.session.project.resolve_media(it.item).is_some_and(|(_, m, _)| matches!(m.media, filmcraft_project::MediaRef::File { .. }) && m.info.video.is_some())).map(|it| it.id.0).collect()).unwrap_or_default();
++        }
++        crate::jarvis_vertical::open_for(app, ids);
++        ui.close();
++    }
 +    ui.add_enabled_ui(!busy, |ui| {
 +        ui.menu_button("📱 Trasforma in short (come Jarvis Clipper)", |ui| {
 +            for (bg, label) in [("game", "Cam sopra con il gioco sfocato dietro"), ("cam", "Cam sopra con la cam sfocata dietro"), ("none", "Cam sopra e gioco sotto (senza sfondo)")] {
@@ -6850,11 +7016,432 @@ index 0000000..f470f36
 +    }
 +    *g = Some((now, seen));
 +}
+diff --git a/crates/ui-egui/src/jarvis_vertical.rs b/crates/ui-egui/src/jarvis_vertical.rs
+new file mode 100644
+index 0000000..d68f0ec
+--- /dev/null
++++ b/crates/ui-egui/src/jarvis_vertical.rs
+@@ -0,0 +1,415 @@
++//! Jarvis: "Impagina verticale". Quando metti un video orizzontale in una sequenza verticale (o dal
++//! tasto destro) si apre una finestra dove scegli, con l'anteprima dal vivo: dove sta la cam e dove il
++//! gioco nel video, cam sopra o sotto, quanto è alta, lo sfondo sfocato dietro la cam, margini…
++//! "Applica" lo fa nella sequenza aperta (`jarvis.verticalLayout`): GIOCO, SFONDO SFUMATO e CAM.
++
++use std::collections::HashSet;
++
++use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
++use serde::{Deserialize, Serialize};
++use serde_json::{Value, json};
++
++use crate::FilmcraftApp;
++
++#[derive(Clone, Serialize, Deserialize)]
++#[serde(default)]
++pub(crate) struct Look {
++    pub cam_on: bool,
++    pub cam_bottom: bool,
++    pub bg: String,
++    pub split: f32,
++    pub margin: f32,
++    pub blur: f32,
++    pub dim: f32,
++    pub cam_fill: bool,
++    pub auto: bool,
++    /// riquadri per dimensione della sorgente ("1920x1080" -> [cam x,y,w,h, gioco x,y,w,h], in frazioni)
++    pub rects: std::collections::BTreeMap<String, [f32; 8]>,
++}
++
++impl Default for Look {
++    fn default() -> Self {
++        Look { cam_on: true, cam_bottom: false, bg: "game".into(), split: 0.40, margin: 0.04, blur: 60.0, dim: -10.0, cam_fill: false, auto: true, rects: Default::default() }
++    }
++}
++
++#[derive(Default)]
++pub(crate) struct Vert {
++    pub open: bool,
++    pub clips: Vec<u64>,
++    item: Option<filmcraft_project::ItemId>,
++    at: filmcraft_time::Tick,
++    src: (f32, f32),
++    /// riquadri in frazioni della sorgente (0..1): x, y, w, h
++    cam: [f32; 4],
++    game: [f32; 4],
++    look: Option<Look>,
++    seen: HashSet<u64>,
++    seeded: HashSet<u64>,
++    drag: Option<(u8, u8, Pos2, [f32; 4])>,
++}
++
++fn store() -> std::path::PathBuf {
++    let base = std::env::var_os("APPDATA").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir());
++    base.join("FilmCraft").join("jarvis_verticale.json")
++}
++
++fn load_look() -> Look {
++    std::fs::read_to_string(store()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
++}
++
++fn save_look(l: &Look) {
++    let p = store();
++    let _ = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new(".")));
++    let _ = std::fs::write(p, serde_json::to_string_pretty(l).unwrap_or_default());
++}
++
++fn look(v: &mut Vert) -> &mut Look {
++    v.look.get_or_insert_with(load_look)
++}
++
++/// Apre la finestra per queste clip (prende la prima come anteprima).
++pub(crate) fn open_for(app: &mut FilmcraftApp, clips: Vec<u64>) {
++    let Some(q) = app.session.active_sequence() else { return };
++    let Some(first) = q.video_tracks.iter().flat_map(|t| t.items.iter()).find(|it| clips.contains(&it.id.0)) else { return };
++    let item = first.item;
++    let at = first.source_in + filmcraft_time::Tick((first.duration.0 / 3).max(0));
++    let Some((_, m, _)) = app.session.project.resolve_media(item) else { return };
++    let Some(vi) = m.info.video.as_ref() else { return };
++    let (sw, sh) = (vi.width as f32, vi.height as f32);
++    let v = &mut app.jarvis_ui.vert;
++    let key = format!("{}x{}", sw as u32, sh as u32);
++    let saved = look(v).rects.get(&key).copied();
++    let r = saved.unwrap_or([0.70, 0.03, 0.28, 0.32, 0.0, 0.0, 1.0, 1.0]);
++    v.cam = [r[0], r[1], r[2], r[3]];
++    v.game = [r[4], r[5], r[6], r[7]];
++    v.clips = clips;
++    v.item = Some(item);
++    v.at = at;
++    v.src = (sw, sh);
++    v.open = true;
++}
++
++/// Ogni fotogramma: se in una sequenza verticale compare un video orizzontale nuovo, apre la finestra.
++pub(crate) fn watch(app: &mut FilmcraftApp) {
++    let Some(seq) = app.session.state.active_sequence else { return };
++    let Some(q) = app.session.active_sequence() else { return };
++    let vertical = q.settings.height > q.settings.width;
++    let mut fresh = Vec::new();
++    let ids: Vec<(u64, filmcraft_project::ItemId, String)> = q.video_tracks.iter().flat_map(|t| t.items.iter()).map(|it| (it.id.0, it.item, it.name.clone())).collect();
++    let v = &mut app.jarvis_ui.vert;
++    if !v.seeded.contains(&seq.0) {
++        v.seeded.insert(seq.0);
++        v.seen.extend(ids.iter().map(|x| x.0));
++        return;
++    }
++    for (id, item, name) in &ids {
++        if v.seen.insert(*id) && vertical && !["GIOCO", "CAM", "SFONDO SFUMATO"].contains(&name.as_str()) {
++            fresh.push((*id, *item));
++        }
++    }
++    if fresh.is_empty() || v.open || !look(v).auto {
++        return;
++    }
++    let horiz: Vec<u64> = fresh
++        .into_iter()
++        .filter(|(_, item)| {
++            app.session.project.resolve_media(*item).is_some_and(|(_, m, _)| matches!(m.media, filmcraft_project::MediaRef::File { .. }) && m.info.video.as_ref().is_some_and(|vi| vi.width > vi.height))
++        })
++        .map(|x| x.0)
++        .collect();
++    if !horiz.is_empty() {
++        open_for(app, horiz);
++    }
++}
++
++/// Risultato di "Trova la mia cam" (Jarvis Clipper `--layout`).
++pub(crate) fn found(app: &mut FilmcraftApp, v: &Value) {
++    let st = &mut app.jarvis_ui.vert;
++    let (sw, sh) = st.src;
++    let r = |k: &str| -> Option<[f32; 4]> {
++        let o = &v["layout"][k];
++        Some([o["x"].as_f64()? as f32 / sw, o["y"].as_f64()? as f32 / sh, o["w"].as_f64()? as f32 / sw, o["h"].as_f64()? as f32 / sh])
++    };
++    if let Some(c) = r("cam") {
++        st.cam = c;
++        look(st).cam_on = true;
++    }
++    if let Some(g) = r("game") {
++        st.game = g;
++    }
++    app.ui.status = match v["source"].as_str() {
++        Some("progetto") => "📐 Cam presa dall'ultimo layout di Jarvis Clipper".into(),
++        Some("volto") => "📐 Cam trovata riconoscendo il tuo viso".into(),
++        _ => "📐 Non ho trovato il viso: sposta tu il riquadro CAM".into(),
++    };
++}
++
++fn apply(app: &mut FilmcraftApp) {
++    let st = &mut app.jarvis_ui.vert;
++    let (sw, sh) = st.src;
++    let px = |r: [f32; 4]| json!({"x": r[0] * sw, "y": r[1] * sh, "w": r[2] * sw, "h": r[3] * sh});
++    let (cam, game) = (st.cam, st.game);
++    let clips = st.clips.clone();
++    let key = format!("{}x{}", sw as u32, sh as u32);
++    let l = look(st);
++    l.rects.insert(key, [cam[0], cam[1], cam[2], cam[3], game[0], game[1], game[2], game[3]]);
++    let l = l.clone();
++    save_look(&l);
++    let p = json!({
++        "clips": clips, "cam": if l.cam_on { px(cam) } else { Value::Null }, "game": px(game),
++        "split": l.split, "margin": l.margin, "bg": l.bg, "blur": l.blur, "dim": l.dim,
++        "cam_pos": if l.cam_bottom { "bottom" } else { "top" }, "cam_fill": l.cam_fill,
++    });
++    app.ui.status = match app.session.execute("jarvis.verticalLayout", p) {
++        Ok(r) => {
++            if let Some(a) = r["new"].as_array() {
++                app.jarvis_ui.vert.seen.extend(a.iter().filter_map(Value::as_u64));
++            }
++            format!("✅ Impaginato in verticale ({} clip): GIOCO, SFONDO SFUMATO e CAM sono su tracce separate. Ctrl+Z per tornare indietro.", r["clips"].as_u64().unwrap_or(0))
++        }
++        Err(e) => format!("⚠ {e}"),
++    };
++    app.jarvis_ui.vert.open = false;
++}
++
++fn find_cam(app: &mut FilmcraftApp, ctx: &egui::Context) {
++    let st = &app.jarvis_ui.vert;
++    let Some(item) = st.item else { return };
++    let Some((_, m, _)) = app.session.project.resolve_media(item) else { return };
++    let filmcraft_project::MediaRef::File { path } = &m.media else { return };
++    let job = json!({"path": path, "start": st.at.seconds(), "dur": 20.0, "w": st.src.0, "h": st.src.1});
++    crate::jarvis_audio::spawn_jarvis(app, ctx, "vlayout", "--layout", job, "📐 Jarvis cerca la tua cam…");
++}
++
++/// Disegna un riquadro trascinabile (sposta dal centro, ridimensiona dagli angoli). Restituisce true se cambiato.
++fn rect_edit(ui: &mut egui::Ui, img: Rect, r: &mut [f32; 4], id: u8, color: Color32, label: &str, drag: &mut Option<(u8, u8, Pos2, [f32; 4])>, aspect_src: f32) -> bool {
++    let to = |x: f32, y: f32| pos2(img.min.x + x * img.width(), img.min.y + y * img.height());
++    let rr = Rect::from_min_max(to(r[0], r[1]), to(r[0] + r[2], r[1] + r[3]));
++    ui.painter().rect_stroke(rr, 2.0, Stroke::new(2.5, color), egui::StrokeKind::Middle);
++    ui.painter().rect_filled(rr, 2.0, color.gamma_multiply(0.12));
++    ui.painter().text(rr.left_top() + vec2(5.0, 3.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(13.0), color);
++    let corners = [rr.left_top(), rr.right_top(), rr.left_bottom(), rr.right_bottom()];
++    for c in corners {
++        ui.painter().rect_filled(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.0, color);
++    }
++    let resp = ui.interact(rr.expand(6.0), ui.id().with(("vrect", id)), Sense::drag());
++    let mut changed = false;
++    if resp.drag_started()
++        && let Some(p) = resp.interact_pointer_pos()
++    {
++        let corner = corners.iter().position(|c| c.distance(p) < 12.0).map(|i| i as u8 + 1).unwrap_or(0);
++        *drag = Some((id, corner, p, *r));
++    }
++    if let (Some((did, corner, p0, r0)), Some(p)) = (*drag, resp.interact_pointer_pos())
++        && did == id
++        && resp.dragged()
++    {
++        let d = vec2((p.x - p0.x) / img.width(), (p.y - p0.y) / img.height());
++        let mut n = r0;
++        match corner {
++            0 => {
++                n[0] = (r0[0] + d.x).clamp(0.0, 1.0 - r0[2]);
++                n[1] = (r0[1] + d.y).clamp(0.0, 1.0 - r0[3]);
++            }
++            k => {
++                let (l, t, rgt, b) = (r0[0], r0[1], r0[0] + r0[2], r0[1] + r0[3]);
++                let (mut l2, mut t2, mut r2, mut b2) = (l, t, rgt, b);
++                if k == 1 || k == 3 {
++                    l2 = (l + d.x).clamp(0.0, rgt - 0.03);
++                } else {
++                    r2 = (rgt + d.x).clamp(l + 0.03, 1.0);
++                }
++                if k == 1 || k == 2 {
++                    t2 = (t + d.y).clamp(0.0, b - 0.03);
++                } else {
++                    b2 = (b + d.y).clamp(t + 0.03, 1.0);
++                }
++                n = [l2, t2, r2 - l2, b2 - t2];
++            }
++        }
++        let _ = aspect_src;
++        if n != *r {
++            *r = n;
++            changed = true;
++        }
++    }
++    if resp.drag_stopped() {
++        *drag = None;
++    }
++    changed
++}
++
++/// Il pezzo `src` (frazioni) dell'immagine disegnato a coprire (`cover`) o stare dentro il rettangolo `dst`.
++fn paint_part(p: &egui::Painter, tex: egui::TextureId, src: [f32; 4], aspect: f32, dst: Rect, cover: bool, tint: Color32) {
++    // aspetto del pezzo in pixel della sorgente
++    let pa = (src[2] * aspect) / src[3].max(1e-4);
++    let da = dst.width() / dst.height().max(1e-4);
++    let mut s = src;
++    let mut d = dst;
++    if cover {
++        if pa > da {
++            let nw = src[2] * da / pa;
++            s[0] += (src[2] - nw) / 2.0;
++            s[2] = nw;
++        } else {
++            let nh = src[3] * pa / da;
++            s[1] += (src[3] - nh) / 2.0;
++            s[3] = nh;
++        }
++    } else if pa > da {
++        let h = dst.width() / pa;
++        d = Rect::from_center_size(dst.center(), vec2(dst.width(), h));
++    } else {
++        let w = dst.height() * pa;
++        d = Rect::from_center_size(dst.center(), vec2(w, dst.height()));
++    }
++    let uv = Rect::from_min_max(pos2(s[0], s[1]), pos2(s[0] + s[2], s[1] + s[3]));
++    p.image(tex, d, uv, tint);
++}
++
++pub(crate) fn window(app: &mut FilmcraftApp, ctx: &egui::Context) {
++    if !app.jarvis_ui.vert.open {
++        return;
++    }
++    let (item, at) = (app.jarvis_ui.vert.item, app.jarvis_ui.vert.at);
++    let tex = item.and_then(|i| app.thumbnail(ctx, i, at, 640));
++    if tex.is_none() {
++        ctx.request_repaint_after(std::time::Duration::from_millis(100));
++    }
++    let seq = app.session.active_sequence().map(|q| (q.settings.width as f32, q.settings.height as f32)).unwrap_or((1080.0, 1920.0));
++    let busy = app.jarvis_ui.sep.is_some();
++    let mut open = true;
++    let (mut do_apply, mut do_find) = (false, false);
++    let n = app.jarvis_ui.vert.clips.len();
++    let st = &mut app.jarvis_ui.vert;
++    let (sw, sh) = st.src;
++    let aspect = sw / sh.max(1.0);
++    egui::Window::new("Impagina verticale (Jarvis)").open(&mut open).collapsible(false).resizable(false).default_width(820.0).show(ctx, |ui| {
++        ui.label(format!("Hai messo un video orizzontale in una sequenza verticale. Sistema i riquadri e premi Applica ({n} clip)."));
++        ui.add_space(6.0);
++        ui.horizontal_top(|ui| {
++            // ---- sorgente con i riquadri
++            ui.vertical(|ui| {
++                ui.small("Nel video: trascina i riquadri (dagli angoli li ridimensioni)");
++                let w = 480.0;
++                let h = w / aspect.max(0.1);
++                let (img, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
++                match tex {
++                    Some((t, _)) => {
++                        ui.painter().image(t, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
++                    }
++                    None => {
++                        ui.painter().rect_filled(img, 4.0, Color32::from_gray(30));
++                        ui.painter().text(img.center(), egui::Align2::CENTER_CENTER, "carico il fotogramma…", egui::FontId::proportional(14.0), Color32::GRAY);
++                    }
++                }
++                let mut drag = st.drag;
++                let mut game = st.game;
++                rect_edit(ui, img, &mut game, 1, Color32::from_rgb(70, 230, 90), "GIOCO", &mut drag, aspect);
++                st.game = game;
++                if look(st).cam_on {
++                    let mut cam = st.cam;
++                    rect_edit(ui, img, &mut cam, 2, Color32::from_rgb(255, 150, 40), "CAM", &mut drag, aspect);
++                    st.cam = cam;
++                }
++                st.drag = drag;
++                ui.horizontal(|ui| {
++                    if ui.add_enabled(!busy, egui::Button::new("🔍 Trova la mia cam")).on_hover_text("Jarvis cerca il tuo viso nel video (o usa l'ultimo layout di Jarvis Clipper)").clicked() {
++                        do_find = true;
++                    }
++                    if ui.button("Gioco = tutto il video").clicked() {
++                        st.game = [0.0, 0.0, 1.0, 1.0];
++                    }
++                });
++            });
++            ui.add_space(10.0);
++            // ---- anteprima verticale
++            ui.vertical(|ui| {
++                ui.small("Anteprima");
++                let ph = 360.0;
++                let pw = ph * seq.0 / seq.1.max(1.0);
++                let (pr, _) = ui.allocate_exact_size(vec2(pw, ph), Sense::hover());
++                let p = ui.painter_at(pr);
++                p.rect_filled(pr, 6.0, Color32::BLACK);
++                let l = look(st).clone();
++                if let Some((t, _)) = tex {
++                    let cam_h = if l.cam_on { pr.height() * l.split } else { 0.0 };
++                    let (cam_r, game_r) = if l.cam_bottom {
++                        (Rect::from_min_size(pos2(pr.min.x, pr.max.y - cam_h), vec2(pr.width(), cam_h)), Rect::from_min_size(pr.min, vec2(pr.width(), pr.height() - cam_h)))
++                    } else {
++                        (Rect::from_min_size(pr.min, vec2(pr.width(), cam_h)), Rect::from_min_size(pos2(pr.min.x, pr.min.y + cam_h), vec2(pr.width(), pr.height() - cam_h)))
++                    };
++                    paint_part(&p, t, st.game, aspect, game_r, true, Color32::WHITE);
++                    if l.cam_on {
++                        if l.cam_fill || l.bg == "none" {
++                            if l.bg == "none" && !l.cam_fill {
++                                p.rect_filled(cam_r, 0.0, Color32::BLACK);
++                            }
++                            paint_part(&p, t, st.cam, aspect, cam_r, true, Color32::WHITE);
++                        } else {
++                            let b = (1.0 + l.dim / 100.0).clamp(0.2, 1.3);
++                            let g = (255.0 * b.min(1.0)) as u8;
++                            paint_part(&p, t, if l.bg == "cam" { st.cam } else { st.game }, aspect, cam_r, true, Color32::from_rgb(g, g, g).gamma_multiply(if l.blur > 0.0 { 0.75 } else { 1.0 }));
++                            let inner = cam_r.shrink2(vec2(cam_r.width() * l.margin, cam_r.height() * l.margin));
++                            paint_part(&p, t, st.cam, aspect, inner, false, Color32::WHITE);
++                        }
++                    }
++                    if l.cam_on && l.bg != "none" && !l.cam_fill && l.blur > 0.0 {
++                        p.text(pr.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, "sfondo sfocato", egui::FontId::proportional(10.0), Color32::from_white_alpha(140));
++                    }
++                }
++            });
++            ui.add_space(10.0);
++            // ---- impostazioni
++            ui.vertical(|ui| {
++                ui.set_width(250.0);
++                let l = look(st);
++                ui.checkbox(&mut l.cam_on, "C'è la cam");
++                ui.add_enabled_ui(l.cam_on, |ui| {
++                    ui.horizontal(|ui| {
++                        ui.label("Cam:");
++                        ui.selectable_value(&mut l.cam_bottom, false, "Sopra");
++                        ui.selectable_value(&mut l.cam_bottom, true, "Sotto");
++                    });
++                    ui.add(egui::Slider::new(&mut l.split, 0.15..=0.75).text("altezza cam").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
++                    ui.checkbox(&mut l.cam_fill, "Cam a tutta larghezza (riempie la zona)");
++                    ui.add_enabled_ui(!l.cam_fill, |ui| {
++                        ui.label("Dietro alla cam:");
++                        ui.horizontal(|ui| {
++                            ui.selectable_value(&mut l.bg, "game".to_string(), "Gioco sfocato");
++                            ui.selectable_value(&mut l.bg, "cam".to_string(), "Cam sfocata");
++                            ui.selectable_value(&mut l.bg, "none".to_string(), "Nero");
++                        });
++                        ui.add_enabled_ui(l.bg != "none", |ui| {
++                            ui.add(egui::Slider::new(&mut l.blur, 0.0..=200.0).text("sfocatura"));
++                            ui.add(egui::Slider::new(&mut l.dim, -60.0..=20.0).text("luminosità"));
++                        });
++                        ui.add(egui::Slider::new(&mut l.margin, 0.0..=0.2).text("margine cam").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
++                    });
++                });
++                ui.add_space(8.0);
++                ui.checkbox(&mut l.auto, "Chiedimelo da solo quando metto un video orizzontale in una sequenza verticale");
++                ui.add_space(10.0);
++                if ui.add(egui::Button::new(egui::RichText::new("✅ Applica").strong().size(16.0)).min_size(vec2(240.0, 34.0))).clicked() {
++                    do_apply = true;
++                }
++                ui.small("Il video resta sulla sua traccia come GIOCO; SFONDO SFUMATO e CAM vanno sulle tracce sopra. Ricorda le scelte per la prossima volta.");
++            });
++        });
++    });
++    if !open {
++        let l = look(&mut app.jarvis_ui.vert).clone();
++        save_look(&l);
++        app.jarvis_ui.vert.open = false;
++    }
++    if do_find {
++        find_cam(app, ctx);
++    }
++    if do_apply {
++        apply(app);
++    }
++}
++
++#[allow(dead_code)]
++fn _unused(_: Vec2) {}
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index c3fb34a..ebf88ee 100644
+index c3fb34a..87ef12b 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
-@@ -73,6 +73,14 @@ pub mod state;
+@@ -73,6 +73,15 @@ pub mod state;
  pub mod theme;
  mod theme_favorites;
  pub mod updates_ui;
@@ -6863,13 +7450,14 @@ index c3fb34a..ebf88ee 100644
 +pub(crate) mod jarvis_assist;
 +pub(crate) mod jarvis_audio;
 +pub(crate) mod jarvis_track;
++pub(crate) mod jarvis_vertical;
 +pub(crate) mod jarvis_sounds;
 +pub(crate) mod jarvis_anims;
 +pub(crate) mod jarvis_social;
  pub mod widgets;
  
  use std::collections::HashMap;
-@@ -215,6 +223,7 @@ pub struct FilmcraftApp {
+@@ -215,6 +224,7 @@ pub struct FilmcraftApp {
      pub hooks: HostHooks,
      pub dialog: Option<Dialog>,
      pub(crate) updates_rt: updates_ui::Runtime,
@@ -6877,7 +7465,7 @@ index c3fb34a..ebf88ee 100644
      pub file_dialogs: panels::file_dialogs::FileDialogState,
      /// The native file dialog the host is showing ([`Self::pick`]).
      native_dialog: Option<native_dialogs::PendingDialog>,
-@@ -351,6 +360,8 @@ pub struct FilmcraftApp {
+@@ -351,6 +361,8 @@ pub struct FilmcraftApp {
      fonts_ready: bool,
      pub integrated_titlebar: bool,
      pub last_timeline_width: f32,
@@ -7636,6 +8224,49 @@ index 7eb176f..c7fa3db 100644
              let mut first = true;
              for group in CLIP_MENU {
                  if !std::mem::take(&mut first) {
+diff --git a/crates/ui-egui/src/panels/tools.rs b/crates/ui-egui/src/panels/tools.rs
+index 64911c2..ba607c9 100644
+--- a/crates/ui-egui/src/panels/tools.rs
++++ b/crates/ui-egui/src/panels/tools.rs
+@@ -62,8 +62,37 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+     }
+     let groups = Tool::groups();
+     let count = groups.len();
++    // Jarvis: un tasto in più per "La selezione segue l'indicatore di riproduzione"
++    let total = count + 1;
++    if let Some(at) = button_pos(rect, count, total) {
++        let r = Rect::from_min_size(at, vec2(SIZE, SIZE));
++        let on = app.session.state.selection_follows_playhead;
++        let tip = if on {
++            "La selezione segue la testina: ATTIVA (clic per spegnerla)"
++        } else {
++            "La selezione segue la testina: SPENTA (clic per accenderla)"
++        };
++        let resp = ui.interact(r, egui::Id::unique("tool-jarvis-follow"), Sense::click()).on_hover_text(tip);
++        app.auto.add_response("tools.jarvisFollowPlayhead", &resp, "Selection Follows Playhead");
++        if on {
++            ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(26.0, 26.0)), 4.0, egui::Color32::from_rgb(40, 140, 30));
++        } else if resp.hovered() {
++            ui.painter().rect_filled(r, 4.0, t.hover);
++        }
++        let col = if on { egui::Color32::WHITE } else { t.icon };
++        let c = r.center();
++        // una clip (rettangolo) attraversata dalla testina rossa
++        ui.painter().rect_stroke(Rect::from_center_size(c + vec2(0.0, 2.0), vec2(18.0, 9.0)), 2.0, egui::Stroke::new(1.5, col), egui::StrokeKind::Middle);
++        let red = egui::Color32::from_rgb(255, 70, 90);
++        ui.painter().line_segment([c + vec2(1.0, -9.0), c + vec2(1.0, 10.0)], egui::Stroke::new(2.0, red));
++        ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -10.0), c + vec2(5.0, -10.0), c + vec2(1.0, -6.0)], red, egui::Stroke::NONE));
++        if resp.clicked() {
++            let _ = app.session.execute("sequence.selectionFollowsPlayhead", serde_json::json!({"on": !on}));
++            app.ui.status = if !on { "La selezione segue la testina: attiva".into() } else { "La selezione segue la testina: spenta".into() };
++        }
++    }
+     for (i, group) in groups.into_iter().enumerate() {
+-        let Some(at) = button_pos(rect, i, count) else { break };
++        let Some(at) = button_pos(rect, i, total) else { break };
+         let current = if group.contains(&app.ui.tool) { app.ui.tool } else { group[0] };
+         let r = Rect::from_min_size(at, vec2(SIZE, SIZE));
+         let tip = tooltip(app, current);
 diff --git a/crates/ui-egui/src/panels/transform_handles.rs b/crates/ui-egui/src/panels/transform_handles.rs
 index a06589d..a3c8751 100644
 --- a/crates/ui-egui/src/panels/transform_handles.rs
