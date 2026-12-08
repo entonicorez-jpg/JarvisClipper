@@ -347,10 +347,10 @@ index 65b7d88d..0aed636d 100644
      v.extend(crate::remix::commands());
 diff --git a/crates/engine/src/jarvis.rs b/crates/engine/src/jarvis.rs
 new file mode 100644
-index 00000000..5ecbaafc
+index 00000000..86864696
 --- /dev/null
 +++ b/crates/engine/src/jarvis.rs
-@@ -0,0 +1,3105 @@
+@@ -0,0 +1,3108 @@
 +//! Jarvis Composer: sottotitoli animati stile AutoCut, preset di transizioni ed effetti sulle clip
 +//! (FilmCraft Jarvis, build di JarvisClipper). Comandi `jarvis.*`.
 +
@@ -642,7 +642,7 @@ index 00000000..5ecbaafc
 +}
 +
 +/// Le parole della sequenza; se non c'è la trascrizione la fa (scaricando il modello la prima volta).
-+fn words_or_transcribe(s: &mut Session, p: &Value) -> Result<Vec<SeqWord>> {
++pub(crate) fn words_or_transcribe(s: &mut Session, p: &Value) -> Result<Vec<SeqWord>> {
 +    let w = crate::transcript::sequence_words(s);
 +    if !w.is_empty() && !bool_p(p, "retranscribe").unwrap_or(false) {
 +        return Ok(w);
@@ -1377,6 +1377,9 @@ index 00000000..5ecbaafc
 +        spec("jarvis.placeTracked", "Jarvis: Effetti AI sugli oggetti", r#"{"start":seconds,"name":str?,"layers":[{"kind":"path|rect|text","start":s,"end":s,"keys":[{"t":s,"pos":[x,y],"pts":[[x,y]]?,"size":[w,h]?}],...}],"sfx":[{"t":s,"kind":"pop|boom|swoosh|glitch|transition"}]}"#, place_tracked),
 +        spec("jarvis.clipFx", "Jarvis: Effetto clip", r#"{"preset":"punch|zoom_in|zoom_out|shake","amount":f?}"#, clip_fx),
 +    ]
++    .into_iter()
++    .chain(crate::jarvis_style::commands())
++    .collect()
 +}
 +
 +// ---------------------------------------------------------------- effetti sonori (SFX)
@@ -3456,15 +3459,362 @@ index 00000000..5ecbaafc
 +    }
 +    Ok(json!({"clips": out, "new": new_ids}))
 +}
+diff --git a/crates/engine/src/jarvis_style.rs b/crates/engine/src/jarvis_style.rs
+new file mode 100644
+index 00000000..a4d5b365
+--- /dev/null
++++ b/crates/engine/src/jarvis_style.rs
+@@ -0,0 +1,340 @@
++//! Jarvis "Copia stile": rifà sulla clip grezza lo stile di un video già montato.
++//!
++//! Lo stile (`stile.json`, vedi Jarvis Clipper `core/style_copy.py`) dice: quanto restano lunghe
++//! le pause, che zoom ci sono tra un taglio e l'altro, che sottotitoli, il colore (un fotogramma di
++//! riferimento), i suoni sugli zoom e le transizioni. `jarvis.applyStyle` li applica in ordine sulle
++//! clip video selezionate (o su quella sotto l'indicatore), in un solo passo annullabile per pezzo:
++//! colore → tagli delle pause → zoom → suoni → transizioni → sottotitoli.
++//! Impaginazione verticale e titolo li apre l'interfaccia dopo (hanno le loro finestre).
++
++use std::collections::HashSet;
++
++use serde_json::{Value, json};
++
++use filmcraft_project::keyframe::Interpolation;
++use filmcraft_project::{ClipId, ItemId, Param, ParamValue, TrackId, TrackKind};
++use filmcraft_time::{Tick, TimeRange};
++
++use crate::commands::{CommandSpec, bad, has_seq};
++use crate::{EngineError, Result, Session};
++
++pub fn commands() -> Vec<CommandSpec> {
++    vec![CommandSpec {
++        id: "jarvis.applyStyle",
++        label: "Jarvis: Copia stile",
++        menu: &["Sequence", "Jarvis"],
++        shortcut: None,
++        params: r#"{"style":{cuts,zoom,captions,color,sfx,transitions},"dir":str?,"clips":[id]?}"#,
++        enabled: has_seq,
++        run: apply_style,
++        journal: true,
++        named: crate::commands::NamedKeys::NONE,
++    }]
++}
++
++fn on(v: &Value) -> bool {
++    v["on"].as_bool().unwrap_or(false)
++}
++
++fn f(v: &Value, k: &str, d: f64) -> f64 {
++    v[k].as_f64().unwrap_or(d)
++}
++
++/// Le clip video su cui lavorare: quelle passate, se no le selezionate, se no quella sotto l'indicatore.
++fn targets(s: &Session, p: &Value) -> Vec<ClipId> {
++    let Some(q) = s.active_sequence() else { return Vec::new() };
++    let vids: Vec<ClipId> = q.video_tracks.iter().flat_map(|t| t.items.iter()).map(|i| i.id).collect();
++    if let Some(a) = p["clips"].as_array() {
++        let want: HashSet<u64> = a.iter().filter_map(Value::as_u64).collect();
++        let v: Vec<ClipId> = vids.iter().copied().filter(|c| want.contains(&c.0)).collect();
++        if !v.is_empty() {
++            return v;
++        }
++    }
++    let sel: Vec<ClipId> = vids.iter().copied().filter(|c| s.state.selection.contains(c)).collect();
++    if !sel.is_empty() {
++        return sel;
++    }
++    let t = s.playhead();
++    q.video_tracks.iter().rev().find_map(|tr| tr.item_at(t).map(|i| i.id)).into_iter().collect()
++}
++
++/// (tracce, media) delle clip: dopo i tagli gli id cambiano, quindi si ritrovano così.
++fn footprint(s: &Session, clips: &[ClipId]) -> (HashSet<TrackId>, HashSet<ItemId>, Tick, Tick) {
++    let mut tr = HashSet::new();
++    let mut items = HashSet::new();
++    let (mut a, mut b) = (Tick(i64::MAX), Tick(i64::MIN));
++    if let Some(q) = s.active_sequence() {
++        for c in clips {
++            if let Some((t, it)) = q.find_item(*c) {
++                tr.insert(t);
++                items.insert(it.item);
++                a = a.min(it.start);
++                b = b.max(it.end());
++            }
++        }
++    }
++    (tr, items, a, b)
++}
++
++/// I pezzi video (in ordine di tempo) che vengono da quelle tracce e quei media, dentro [a, …).
++fn pieces(s: &Session, tracks: &HashSet<TrackId>, items: &HashSet<ItemId>, from: Tick) -> Vec<(ClipId, Tick, Tick)> {
++    let Some(q) = s.active_sequence() else { return Vec::new() };
++    let mut v: Vec<(ClipId, Tick, Tick)> = q
++        .video_tracks
++        .iter()
++        .filter(|t| tracks.contains(&t.id))
++        .flat_map(|t| t.items.iter())
++        .filter(|it| items.contains(&it.item) && it.end() > from)
++        .map(|it| (it.id, it.start, it.end()))
++        .collect();
++    v.sort_by_key(|x| x.1);
++    v
++}
++
++/// Colore: Color Match della prima clip verso il fotogramma di riferimento dello stile, poi lo
++/// stesso Lumetri sulle altre clip.
++fn match_color(s: &mut Session, clips: &[ClipId], png: &std::path::Path, k: f32) -> Result<bool> {
++    let Some(first) = clips.first().copied() else { return Ok(false) };
++    let img = image::open(png).map_err(|e| EngineError::Other(format!("riferimento colore: {e}")))?.to_rgba8();
++    let (w, h) = (img.width() as usize, img.height() as usize);
++    let mut reference = filmcraft_render::Image::new(w, h);
++    let lin = |c: u8| {
++        let x = c as f32 / 255.0;
++        if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
++    };
++    for y in 0..h {
++        for x in 0..w {
++            let p = img.get_pixel(x as u32, y as u32).0;
++            let i = (y * w + x) * 4;
++            reference.px[i..i + 4].copy_from_slice(&[lin(p[0]), lin(p[1]), lin(p[2]), 1.0]);
++        }
++    }
++    let (_, idx) = crate::color::lumetri_clip(s, &json!({"clip": first.0}), "jarvis.applyStyle")?;
++    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
++    let (t, base) = {
++        let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
++        let (_, it) = q.find_item(first).ok_or_else(|| bad("jarvis.applyStyle", "clip sparita"))?;
++        (Tick(it.start.0 + it.duration.0 / 3), it.effects[idx].clone())
++    };
++    let mut probe = (*s.project).clone();
++    if let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(first)) {
++        pi.effects[idx].enabled = false;
++    }
++    let provider = s.media.provider(s.project.clone(), s.services.clone());
++    let opts = filmcraft_render::RenderOptions { scale: 0.25, working_output: true, ..Default::default() };
++    let Some(current) = filmcraft_render::render_clip(&probe, seq_id, first, t, opts, &provider) else { return Ok(false) };
++    let reference = filmcraft_render::color_match::shrink(&reference, current.w.max(64));
++    let m = filmcraft_render::color_match::solve(&current, &reference, &base, true);
++    // `k` = forza (0..1): quanto avvicinarsi al riferimento
++    let v2 = |a: [f32; 2]| ParamValue::Vec2(filmcraft_geom::Vec2::new((a[0] * k) as f64, (a[1] * k) as f64));
++    let l = |x: f32| ParamValue::Float((x * k) as f64);
++    let values = [
++        ("wheel_shadows", v2(m.shadows)),
++        ("wheel_midtones", v2(m.midtones)),
++        ("wheel_highlights", v2(m.highlights)),
++        ("wheel_shadows_l", l(m.lightness[0])),
++        ("wheel_midtones_l", l(m.lightness[1])),
++        ("wheel_highlights_l", l(m.lightness[2])),
++        ("saturation", ParamValue::Float((100.0 + (m.saturation - 100.0) * k) as f64)),
++        ("wheels_on", ParamValue::Bool(true)),
++    ];
++    let clips = clips.to_vec();
++    s.edit_sequence("Copia stile: colore", |q, _, _| {
++        let mut fx = None;
++        if let Some((_, it)) = q.find_item_mut(first)
++            && let Some(e) = it.effects.get_mut(idx)
++        {
++            for (k, v) in &values {
++                let prm = e.params.entry(k.to_string()).or_insert_with(|| Param::new(v.clone()));
++                prm.keyframes.clear();
++                prm.value = v.clone();
++            }
++            e.enabled = true;
++            fx = Some(e.clone());
++        }
++        let Some(fx) = fx else { return Ok(()) };
++        for c in clips.iter().skip(1) {
++            if let Some((_, it)) = q.find_item_mut(*c) {
++                it.effects.retain(|e| e.effect != "lumetri");
++                let at = it.effects.iter().position(|e| e.effect == "motion").map(|i| i + 1).unwrap_or(it.effects.len());
++                it.effects.insert(at.min(it.effects.len()), fx.clone());
++            }
++        }
++        Ok(())
++    })?;
++    Ok(true)
++}
++
++/// Tagli: toglie le pause più lunghe di `min` lasciandone `keep`, solo dentro [a, b).
++fn cut_pauses(s: &mut Session, st: &Value, a: Tick, b: Tick) -> Result<usize> {
++    let words = crate::jarvis::words_or_transcribe(s, &json!({}))?;
++    let words: Vec<_> = words.into_iter().filter(|w| w.start >= a && w.end <= b).collect();
++    let min = Tick::from_seconds_f64(f(st, "min", 0.35).clamp(0.08, 3.0));
++    let keep = Tick::from_seconds_f64(f(st, "keep", 0.12).clamp(0.0, 1.0));
++    let rate = s.sequence_rate();
++    let mut ranges: Vec<TimeRange> = filmcraft_edit::transcript::find_pauses(&words, min, keep, rate);
++    // anche il silenzio prima della prima parola e dopo l'ultima
++    if let (Some(w0), Some(wn)) = (words.first(), words.last()) {
++        if w0.start - a > min {
++            ranges.insert(0, TimeRange::from_bounds(a, Tick((w0.start - keep).0.max(a.0))));
++        }
++        if b - wn.end > min {
++            ranges.push(TimeRange::from_bounds(Tick((wn.end + keep).0.min(b.0)), b));
++        }
++    }
++    ranges.retain(|r| r.duration > rate.frame_duration());
++    if bool_of(st, "fillers") {
++        let hits = filmcraft_edit::transcript::find_fillers(&words, &filmcraft_edit::transcript::DEFAULT_FILLERS.iter().map(|x| x.to_string()).collect::<Vec<_>>());
++        ranges.extend(filmcraft_edit::transcript::filler_ranges(&words, &hits, rate));
++    }
++    let n = ranges.len();
++    if n > 0 {
++        crate::transcript::remove_ranges(s, "Copia stile: tagli", ranges)?;
++    }
++    Ok(n)
++}
++
++fn bool_of(v: &Value, k: &str) -> bool {
++    v[k].as_bool().unwrap_or(false)
++}
++
++/// Zoom sui pezzi, come nel video montato. Restituisce gli inizi dei pezzi zoommati (per i suoni).
++fn zooms(s: &mut Session, st: &Value, ps: &[(ClipId, Tick, Tick)]) -> Result<Vec<Tick>> {
++    let mode = st["mode"].as_str().unwrap_or("alternate").to_string();
++    let scale = f(st, "scale", 1.15).clamp(1.02, 1.8);
++    let every = st["every"].as_u64().unwrap_or(2).clamp(1, 8) as usize;
++    let rate_s = f(st, "smooth", 0.03).clamp(0.005, 0.25);
++    let fd = s.sequence_rate().frame_duration();
++    let mut hits = Vec::new();
++    let ps = ps.to_vec();
++    s.edit_sequence("Copia stile: zoom", |q, _, _| {
++        for (k, (c, _, _)) in ps.iter().enumerate() {
++            let Some((_, it)) = q.find_item_mut(*c) else { continue };
++            let (b0, dur, start) = (it.source_in, it.duration, it.start);
++            let sp = it.speed.abs().max(0.01);
++            let mt = |t: i64| Tick(b0.0 + (t as f64 * sp) as i64);
++            let Some(m) = it.effect_mut("motion") else { continue };
++            let base = m.params.get("scale").map(|p| p.f64_at(b0)).unwrap_or(100.0);
++            let punched = k % every == every - 1;
++            let mut prm = Param::new(ParamValue::Float(base));
++            match mode.as_str() {
++                "alternate" | "mix" if punched => {
++                    prm = Param::new(ParamValue::Float(base * scale));
++                    hits.push(start);
++                }
++                "punch" if punched => {
++                    // scatto dentro in 3 fotogrammi, poi resta
++                    let ramp = (fd.0 * 3).min(dur.0 / 3);
++                    prm.put_keyframe(mt(0), ParamValue::Float(base));
++                    prm.put_keyframe(mt(ramp), ParamValue::Float(base * scale));
++                    for kf in &mut prm.keyframes {
++                        kf.interp = Interpolation::EaseOut;
++                    }
++                    hits.push(start);
++                }
++                "smooth" | "mix" => {
++                    let secs = dur.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
++                    let end = base * (1.0 + (rate_s * secs).min(0.3));
++                    prm.put_keyframe(mt(0), ParamValue::Float(base));
++                    prm.put_keyframe(mt(dur.0), ParamValue::Float(end));
++                }
++                _ => {}
++            }
++            m.params.insert("scale".into(), prm);
++        }
++        Ok(())
++    })?;
++    Ok(hits)
++}
++
++fn apply_style(s: &mut Session, p: &Value) -> Result<Value> {
++    let st = &p["style"];
++    if !st.is_object() {
++        return Err(bad("jarvis.applyStyle", "manca lo stile"));
++    }
++    let clips = targets(s, p);
++    if clips.is_empty() {
++        return Err(bad("jarvis.applyStyle", "seleziona la clip da montare (o metti l'indicatore sopra)"));
++    }
++    let (tracks, items, a, b) = footprint(s, &clips);
++    let mut out = json!({});
++    let mut warn: Vec<String> = Vec::new();
++
++    // 1. colore (prima dei tagli: i pezzi lo ereditano)
++    if on(&st["color"]) {
++        let png = std::path::Path::new(p["dir"].as_str().unwrap_or("")).join(st["color"]["ref"].as_str().unwrap_or("ref.png"));
++        if png.exists() {
++            match match_color(s, &clips, &png, (f(&st["color"], "strength", 0.7) as f32).clamp(0.0, 1.0)) {
++                Ok(done) => out["color"] = json!(done),
++                Err(e) => warn.push(format!("colore: {e}")),
++            }
++        }
++    }
++    // 2. tagli delle pause
++    let total_before = s.active_sequence().map(|q| q.duration()).unwrap_or_default();
++    if on(&st["cuts"]) {
++        match cut_pauses(s, &st["cuts"], a, b) {
++            Ok(n) => out["cuts"] = json!(n),
++            Err(e) => warn.push(format!("tagli: {e}")),
++        }
++    }
++    let total_after = s.active_sequence().map(|q| q.duration()).unwrap_or_default();
++    let b2 = Tick(b.0 - (total_before.0 - total_after.0).max(0));
++    let ps = pieces(s, &tracks, &items, a);
++    let ps: Vec<_> = ps.into_iter().filter(|x| x.1 < b2).collect();
++    out["pieces"] = json!(ps.len());
++    // 3. zoom (+ 4. suoni sugli zoom)
++    if on(&st["zoom"]) && !ps.is_empty() {
++        let hits = zooms(s, &st["zoom"], &ps)?;
++        out["zooms"] = json!(hits.len());
++        if on(&st["sfx"]) {
++            let kind = st["sfx"]["zoom"].as_str().unwrap_or("swoosh");
++            if kind != "none" {
++                let fd = s.sequence_rate().frame_duration();
++                let sounds: Vec<_> = hits.iter().enumerate().filter_map(|(k, t)| crate::jarvis::pick_sfx(kind, k).map(|p| (p, Tick((t.0 - fd.0 * 2).max(0))))).collect();
++                if sounds.is_empty() && !hits.is_empty() {
++                    warn.push("nessun suono trovato nella libreria SFX".into());
++                }
++                out["sfx"] = json!(crate::jarvis::place_sfx(s, sounds, f(&st["sfx"], "gain", -8.0))?);
++            }
++        }
++    }
++    // 5. transizioni (ogni N tagli, mai su tutti i jump cut)
++    if on(&st["transitions"]) && ps.len() > 1 {
++        let every = st["transitions"]["every"].as_u64().unwrap_or(4).clamp(1, 20) as usize;
++        let preset = st["transitions"]["preset"].as_str().unwrap_or("zoom_blur").to_string();
++        let here = s.playhead();
++        let mut n = 0;
++        for (k, (_, t, _)) in ps.iter().enumerate().skip(1) {
++            if k % every == 0 {
++                s.set_playhead(*t);
++                n += usize::from(s.execute("jarvis.transition", json!({"preset": preset, "scope": "playhead", "sfx": on(&st["sfx"])})).is_ok());
++            }
++        }
++        s.set_playhead(here);
++        out["transitions"] = json!(n);
++    }
++    // 6. sottotitoli sul tratto montato
++    if on(&st["captions"]) && !ps.is_empty() {
++        let c = &st["captions"];
++        let span = [ps.first().map(|x| x.1.0).unwrap_or(a.0), ps.last().map(|x| x.2.0).unwrap_or(b2.0)];
++        let mut cp = json!({"ranges": [span]});
++        for k in ["style", "words", "upper", "anim", "y", "size", "font"] {
++            if !c[k].is_null() {
++                cp[k] = c[k].clone();
++            }
++        }
++        match s.execute("jarvis.autoCaptions", cp) {
++            Ok(r) => out["captions"] = r,
++            Err(e) => warn.push(format!("sottotitoli: {e}")),
++        }
++    }
++    // la selezione sui pezzi montati (per l'impaginazione verticale che segue)
++    let sel: Vec<ClipId> = pieces(s, &tracks, &items, a).into_iter().filter(|x| x.1 < b2).map(|x| x.0).collect();
++    out["clips"] = json!(sel.iter().map(|c| c.0).collect::<Vec<_>>());
++    s.state.selection = sel.into_iter().collect();
++    out["warnings"] = json!(warn);
++    let _ = TrackKind::Video;
++    Ok(out)
++}
 diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
-index 408015e8..206a4a0e 100644
+index 408015e8..09ecb8c7 100644
 --- a/crates/engine/src/lib.rs
 +++ b/crates/engine/src/lib.rs
-@@ -23,6 +23,7 @@ pub mod export_tools;
+@@ -23,6 +23,8 @@ pub mod export_tools;
  pub mod graphic_templates;
  pub mod graphics;
  pub mod interchange;
 +pub mod jarvis;
++pub mod jarvis_style;
  pub mod keyboard;
  mod keyframe_move;
  mod marker_edit;
@@ -3672,6 +4022,19 @@ index 4c1f4d92..735b345d 100644
      assert_eq!(prefs.timeline.still_image_duration, 3.0);
      std::fs::remove_dir_all(&dir).unwrap();
  }
+diff --git a/crates/engine/src/transcript.rs b/crates/engine/src/transcript.rs
+index 1763ddc1..b62de560 100644
+--- a/crates/engine/src/transcript.rs
++++ b/crates/engine/src/transcript.rs
+@@ -492,7 +492,7 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
+     Ok(json!({"renamed": n}))
+ }
+ 
+-fn remove_ranges(s: &mut Session, label: &str, ranges: Vec<TimeRange>) -> Result<Value> {
++pub(crate) fn remove_ranges(s: &mut Session, label: &str, ranges: Vec<TimeRange>) -> Result<Value> {
+     let n = ranges.len();
+     if n == 0 {
+         return Ok(json!({"removed": 0, "ticks": 0}));
 diff --git a/crates/export/src/settings.rs b/crates/export/src/settings.rs
 index c569556c..fd89a465 100644
 --- a/crates/export/src/settings.rs
@@ -4608,10 +4971,10 @@ index 00000000..82badfb8
 +}
 diff --git a/crates/ui-egui/src/jarvis_audio.rs b/crates/ui-egui/src/jarvis_audio.rs
 new file mode 100644
-index 00000000..df0a5b05
+index 00000000..3b65632f
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_audio.rs
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,347 @@
 +//! Jarvis: musica sotto la voce.
 +//! - "Abbassa la musica quando parlo": le clip selezionate diventano Musica con il ducking di
 +//!   Essential Sound contro tutto il resto (la voce), e si generano i keyframe del volume.
@@ -4772,12 +5135,16 @@ index 00000000..df0a5b05
 +    let v = match r {
 +        Ok(v) => v,
 +        Err(e) => {
-+            app.ui.status = format!("⚠ {}: {e}", match kind { "proxy" => "Proxy", "track" => "Effetti AI", "short" => "Short", "vlayout" => "Trova la cam", _ => "Separazione" });
++            app.ui.status = format!("⚠ {}: {e}", match kind { "proxy" => "Proxy", "track" => "Effetti AI", "short" => "Short", "vlayout" => "Trova la cam", "style" => "Copia stile", _ => "Separazione" });
 +            return;
 +        }
 +    };
 +    if kind == "proxy" {
 +        proxies_done(app, &v);
++        return;
++    }
++    if kind == "style" {
++        crate::jarvis_style::learned(app, &v);
 +        return;
 +    }
 +    if kind == "vlayout" {
@@ -5354,6 +5721,343 @@ index 00000000..b2cf3aa5
 +    });
 +    run
 +}
+diff --git a/crates/ui-egui/src/jarvis_style.rs b/crates/ui-egui/src/jarvis_style.rs
+new file mode 100644
+index 00000000..f14c674b
+--- /dev/null
++++ b/crates/ui-egui/src/jarvis_style.rs
+@@ -0,0 +1,331 @@
++//! Jarvis "Copia stile": dai un video già montato, Jarvis ne impara lo stile (Jarvis Clipper
++//! `--style-learn`) e lo rifà sulla clip grezza della timeline (`jarvis.applyStyle`).
++//! Ogni parte dello stile si può accendere, spegnere e ritoccare prima di applicarla; gli stili
++//! restano salvati in %APPDATA%\FilmCraft\stili.
++
++use serde_json::{Value, json};
++
++use crate::FilmcraftApp;
++
++#[derive(Default)]
++pub(crate) struct Sty {
++    pub open: bool,
++    list: Vec<(String, std::path::PathBuf)>,
++    cur: Option<usize>,
++    edit: Value,
++    dirty: bool,
++    loaded: bool,
++}
++
++pub(crate) fn styles_dir() -> std::path::PathBuf {
++    let base = std::env::var_os("APPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
++    base.join("FilmCraft").join("stili")
++}
++
++fn reload(st: &mut Sty, pick: Option<&std::path::Path>) {
++    let mut v: Vec<(String, std::path::PathBuf, std::time::SystemTime)> = std::fs::read_dir(styles_dir())
++        .into_iter()
++        .flatten()
++        .flatten()
++        .filter_map(|e| {
++            let p = e.path();
++            let j = p.join("stile.json");
++            let m = std::fs::metadata(&j).and_then(|m| m.modified()).ok()?;
++            let name = std::fs::read_to_string(&j).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["name"].as_str().map(str::to_string)).unwrap_or_else(|| e.file_name().to_string_lossy().to_string());
++            Some((name, p, m))
++        })
++        .collect();
++    v.sort_by(|a, b| b.2.cmp(&a.2));
++    st.list = v.into_iter().map(|x| (x.0, x.1)).collect();
++    st.cur = match pick {
++        Some(p) => st.list.iter().position(|x| x.1 == p),
++        None => st.cur.filter(|i| *i < st.list.len()).or(if st.list.is_empty() { None } else { Some(0) }),
++    };
++    load_cur(st);
++    st.loaded = true;
++}
++
++fn load_cur(st: &mut Sty) {
++    st.edit = st.cur.and_then(|i| std::fs::read_to_string(st.list[i].1.join("stile.json")).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
++    st.dirty = false;
++}
++
++fn save_cur(st: &mut Sty) {
++    if let Some(i) = st.cur {
++        let _ = std::fs::write(st.list[i].1.join("stile.json"), serde_json::to_string_pretty(&st.edit).unwrap_or_default());
++        st.dirty = false;
++    }
++}
++
++pub(crate) fn open(app: &mut FilmcraftApp) {
++    let st = &mut app.jarvis_ui.copy_style;
++    st.open = true;
++    reload(st, None);
++}
++
++fn learn(app: &mut FilmcraftApp, ctx: &egui::Context) {
++    let files = app.hooks.pick_files.as_mut().map(|f| f(&["mp4", "mov", "mkv", "webm", "m4v", "avi"])).unwrap_or_default();
++    let Some(path) = files.into_iter().next() else { return };
++    let dir = styles_dir();
++    let _ = std::fs::create_dir_all(&dir);
++    let job = json!({"path": path, "dir": dir, "ai": true});
++    crate::jarvis_audio::spawn_jarvis(app, ctx, "style", "--style-learn", job, "🎨 Jarvis studia lo stile del video montato…");
++}
++
++/// Risultato di `--style-learn`.
++pub(crate) fn learned(app: &mut FilmcraftApp, v: &Value) {
++    let st = &mut app.jarvis_ui.copy_style;
++    let dir = v["style"]["dir"].as_str().map(std::path::PathBuf::from);
++    st.open = true;
++    reload(st, dir.as_deref());
++    let s = &v["style"];
++    let z = &s["zoom"];
++    app.ui.status = format!(
++        "🎨 Stile «{}» imparato: inquadrature di {:.1}s, zoom {}{}. Controlla le impostazioni e premi Applica.",
++        s["name"].as_str().unwrap_or("?"),
++        s["cuts"]["shot_len"].as_f64().unwrap_or(0.0),
++        if z["on"].as_bool().unwrap_or(false) { z["mode"].as_str().unwrap_or("") } else { "no" },
++        s["gemini_error"].as_str().map(|e| format!(" ({e})")).unwrap_or_default()
++    );
++}
++
++fn apply(app: &mut FilmcraftApp) {
++    let st = &app.jarvis_ui.copy_style;
++    let Some(i) = st.cur else { return };
++    let dir = st.list[i].1.clone();
++    let style = st.edit.clone();
++    let r = app.session.execute("jarvis.applyStyle", json!({"style": style, "dir": dir}));
++    match r {
++        Ok(r) => {
++            let w: Vec<String> = r["warnings"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
++            app.ui.status = format!(
++                "✅ Stile applicato: {} tagli, {} pezzi, {} zoom{}{}{}",
++                r["cuts"].as_u64().unwrap_or(0),
++                r["pieces"].as_u64().unwrap_or(0),
++                r["zooms"].as_u64().unwrap_or(0),
++                if r["captions"].is_object() { ", sottotitoli" } else { "" },
++                if r["color"].as_bool().unwrap_or(false) { ", colore" } else { "" },
++                if w.is_empty() { String::new() } else { format!(" · ⚠ {}", w.join(" · ")) }
++            );
++            let ids: Vec<u64> = r["clips"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
++            // impaginazione verticale: apre la sua finestra già impostata come nello stile
++            let lay = &style["layout"];
++            let vertical = app.session.active_sequence().is_some_and(|q| q.settings.height > q.settings.width);
++            if lay["on"].as_bool().unwrap_or(false) && vertical && !ids.is_empty() {
++                crate::jarvis_vertical::preset(app, lay);
++                crate::jarvis_vertical::open_for(app, ids);
++            }
++            if style["title"]["on"].as_bool().unwrap_or(false) {
++                app.ui.status.push_str(" · Il video di riferimento ha il titolo TikTok: aggiungilo da Jarvis › Titolo TikTok.");
++            }
++            app.jarvis_ui.copy_style.open = false;
++        }
++        Err(e) => app.ui.status = format!("⚠ Copia stile: {e}"),
++    }
++}
++
++fn section(ui: &mut egui::Ui, v: &mut Value, key: &str, title: &str, dirty: &mut bool, body: impl FnOnce(&mut egui::Ui, &mut Value, &mut bool)) {
++    let mut on = v[key]["on"].as_bool().unwrap_or(false);
++    ui.horizontal(|ui| {
++        if ui.checkbox(&mut on, egui::RichText::new(title).strong()).changed() {
++            v[key]["on"] = json!(on);
++            *dirty = true;
++        }
++    });
++    if on {
++        ui.indent(key, |ui| body(ui, &mut v[key], dirty));
++    }
++    ui.add_space(4.0);
++}
++
++fn slider(ui: &mut egui::Ui, v: &mut Value, k: &str, r: std::ops::RangeInclusive<f64>, d: f64, label: &str, fmt: fn(f64) -> String, dirty: &mut bool) {
++    let mut x = v[k].as_f64().unwrap_or(d);
++    if ui.add(egui::Slider::new(&mut x, r).text(label).custom_formatter(move |x, _| fmt(x))).changed() {
++        v[k] = json!(x);
++        *dirty = true;
++    }
++}
++
++fn combo(ui: &mut egui::Ui, v: &mut Value, k: &str, id: &str, opts: &[(&str, &str)], label: &str, dirty: &mut bool) {
++    let cur = v[k].as_str().unwrap_or(opts[0].0).to_string();
++    let shown = opts.iter().find(|o| o.0 == cur).map(|o| o.1).unwrap_or(opts[0].1);
++    ui.horizontal(|ui| {
++        ui.label(label);
++        egui::ComboBox::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
++            for (val, name) in opts {
++                if ui.selectable_label(cur == *val, *name).clicked() {
++                    v[k] = json!(val);
++                    *dirty = true;
++                }
++            }
++        });
++    });
++}
++
++fn check(ui: &mut egui::Ui, v: &mut Value, k: &str, label: &str, dirty: &mut bool) {
++    let mut b = v[k].as_bool().unwrap_or(false);
++    if ui.checkbox(&mut b, label).changed() {
++        v[k] = json!(b);
++        *dirty = true;
++    }
++}
++
++fn secs(x: f64) -> String {
++    format!("{x:.2} s")
++}
++fn pct(x: f64) -> String {
++    format!("{:.0}%", x * 100.0)
++}
++fn pct_raw(x: f64) -> String {
++    format!("{x:.0}%")
++}
++fn int(x: f64) -> String {
++    format!("{x:.0}")
++}
++fn db(x: f64) -> String {
++    format!("{x:.0} dB")
++}
++
++pub(crate) fn window(app: &mut FilmcraftApp, ctx: &egui::Context) {
++    if !app.jarvis_ui.copy_style.open {
++        return;
++    }
++    if !app.jarvis_ui.copy_style.loaded {
++        reload(&mut app.jarvis_ui.copy_style, None);
++    }
++    let busy = app.jarvis_ui.sep.is_some();
++    let has_target = app.session.active_sequence().is_some_and(|q| q.video_tracks.iter().any(|t| !t.items.is_empty()));
++    let (mut do_learn, mut do_apply, mut do_delete) = (false, false, false);
++    let mut open = true;
++    let st = &mut app.jarvis_ui.copy_style;
++    egui::Window::new("🎨 Copia stile (Jarvis)").open(&mut open).collapsible(false).resizable(true).default_width(520.0).default_height(620.0).show(ctx, |ui| {
++        ui.label("Dai a Jarvis un video già montato: ne impara lo stile (tagli, zoom, sottotitoli, colore, suoni, impaginazione) e lo rifà sulla clip selezionata.");
++        ui.add_space(6.0);
++        ui.horizontal(|ui| {
++            ui.label("Stile:");
++            let name = st.cur.map(|i| st.list[i].0.clone()).unwrap_or_else(|| "nessuno".into());
++            let mut pick = None;
++            egui::ComboBox::from_id_salt("jarvis-style-pick").width(220.0).selected_text(name).show_ui(ui, |ui| {
++                for (i, (n, _)) in st.list.iter().enumerate() {
++                    if ui.selectable_label(st.cur == Some(i), n).clicked() {
++                        pick = Some(i);
++                    }
++                }
++            });
++            if let Some(i) = pick {
++                st.cur = Some(i);
++                load_cur(st);
++            }
++            if ui.add_enabled(!busy, egui::Button::new("➕ Impara da un video montato…")).on_hover_text("Scegli un video già editato (un tuo short, un TikTok scaricato…)").clicked() {
++                do_learn = true;
++            }
++        });
++        if busy {
++            ui.horizontal(|ui| {
++                ui.spinner();
++                ui.label("Jarvis sta lavorando…");
++            });
++        }
++        let Some(_) = st.cur else {
++            ui.add_space(10.0);
++            ui.label("Non hai ancora stili: premi «Impara da un video montato».");
++            return;
++        };
++        if st.edit.is_null() {
++            ui.label("⚠ Questo stile non si legge.");
++            return;
++        }
++        if let Some(n) = st.edit["notes"].as_str().filter(|n| !n.is_empty()) {
++            ui.add_space(4.0);
++            ui.label(egui::RichText::new(format!("🧠 {n}")).italics());
++        }
++        if let Some(e) = st.edit["gemini_error"].as_str() {
++            ui.small(format!("ℹ {e}"));
++        }
++        ui.separator();
++        let mut dirty = st.dirty;
++        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
++            let v = &mut st.edit;
++            section(ui, v, "cuts", "✂ Taglia le pause (come il ritmo del video)", &mut dirty, |ui, c, d| {
++                slider(ui, c, "min", 0.1..=2.0, 0.35, "taglia le pause più lunghe di", secs, d);
++                slider(ui, c, "keep", 0.0..=0.5, 0.12, "lascia di pausa", secs, d);
++                check(ui, c, "fillers", "Togli anche «ehm», «cioè»…", d);
++                if let Some(x) = c["shot_len"].as_f64() {
++                    ui.small(format!("Nel video montato un'inquadratura dura in media {x:.1} s."));
++                }
++            });
++            section(ui, v, "zoom", "🔍 Zoom tra i tagli", &mut dirty, |ui, z, d| {
++                combo(ui, z, "mode", "sty-zoom-mode", &[("alternate", "Alternati (un pezzo sì, uno no)"), ("punch", "Scatto dentro"), ("smooth", "Zoom lento continuo"), ("mix", "Alternati + lento")], "Tipo:", d);
++                slider(ui, z, "scale", 1.02..=1.6, 1.15, "quanto zoom", pct, d);
++                slider(ui, z, "every", 1.0..=6.0, 2.0, "ogni quanti pezzi", int, d);
++                if matches!(z["mode"].as_str(), Some("smooth" | "mix")) {
++                    slider(ui, z, "smooth", 0.005..=0.2, 0.03, "velocità zoom lento (al secondo)", pct, d);
++                }
++            });
++            section(ui, v, "sfx", "🔊 Suoni sugli zoom", &mut dirty, |ui, s, d| {
++                combo(ui, s, "zoom", "sty-sfx", &[("swoosh", "Swoosh"), ("pop", "Pop"), ("boom", "Boom"), ("glitch", "Glitch"), ("none", "Nessuno")], "Suono:", d);
++                slider(ui, s, "gain", -30.0..=6.0, -8.0, "volume", db, d);
++            });
++            section(ui, v, "captions", "💬 Sottotitoli", &mut dirty, |ui, c, d| {
++                let styles: Vec<(&str, &str)> = filmcraft_engine::jarvis::STYLES.iter().map(|s| (s.id, s.name)).collect();
++                combo(ui, c, "style", "sty-cap", &styles, "Stile:", d);
++                slider(ui, c, "words", 1.0..=6.0, 3.0, "parole per volta", int, d);
++                check(ui, c, "upper", "MAIUSCOLO", d);
++                combo(ui, c, "anim", "sty-anim", &[("pop", "Pop"), ("pop_osc", "Pop oscillante"), ("pop_su", "Pop dal basso"), ("rimbalzo", "Rimbalzo"), ("scivola", "Scivola"), ("tremolio", "Tremolio"), ("zoom", "Zoom"), ("nessuna", "Nessuna")], "Animazione:", d);
++                slider(ui, c, "y", 0.05..=0.95, 0.66, "altezza", pct, d);
++                slider(ui, c, "size", 50.0..=200.0, 100.0, "grandezza", pct_raw, d);
++            });
++            section(ui, v, "color", "🎨 Colore come il video (Color Match)", &mut dirty, |ui, c, d| {
++                slider(ui, c, "strength", 0.0..=1.0, 0.7, "forza", pct, d);
++                ui.small("Il colore della clip viene portato verso un fotogramma del video montato (Lumetri, modificabile dopo).");
++            });
++            section(ui, v, "transitions", "✨ Transizioni", &mut dirty, |ui, t, d| {
++                combo(ui, t, "preset", "sty-tr", &[("zoom_blur", "Zoom blur"), ("whip", "Whip"), ("cross_zoom", "Cross zoom"), ("spin", "Spin"), ("push", "Push"), ("shake", "Shake"), ("glitch", "Glitch"), ("flash", "Flash"), ("light_leak", "Light leak"), ("vhs", "VHS"), ("dissolve", "Dissolvenza")], "Tipo:", d);
++                slider(ui, t, "every", 1.0..=20.0, 4.0, "ogni quanti tagli", int, d);
++            });
++            section(ui, v, "layout", "📐 Impagina in verticale (cam + gioco)", &mut dirty, |ui, l, d| {
++                check(ui, l, "cam_bottom", "Cam sotto (invece che sopra)", d);
++                slider(ui, l, "split", 0.15..=0.75, 0.4, "altezza cam", pct, d);
++                combo(ui, l, "bg", "sty-bg", &[("game", "Gioco sfocato"), ("cam", "Cam sfocata"), ("none", "Nero")], "Dietro alla cam:", d);
++                check(ui, l, "cam_fill", "Cam a tutta larghezza", d);
++                ui.small("Solo in una sequenza verticale: dopo i tagli si apre «Impagina verticale» già impostata, così controlli dove sta la cam.");
++            });
++            section(ui, v, "title", "🏷 Titolo TikTok", &mut dirty, |ui, _t, _d| {
++                ui.small("Dopo, aggiungilo da Jarvis › Titolo TikTok (il testo lo scegli tu).");
++            });
++        });
++        st.dirty = dirty;
++        ui.separator();
++        ui.horizontal(|ui| {
++            if ui.add_enabled(!busy && has_target, egui::Button::new(egui::RichText::new("✅ Applica alla clip selezionata").strong()).min_size(egui::vec2(230.0, 30.0))).on_hover_text("Seleziona la clip grezza in timeline (o metti l'indicatore sopra). Ctrl+Z per tornare indietro.").clicked() {
++                do_apply = true;
++            }
++            if ui.add_enabled(st.dirty, egui::Button::new("💾 Salva")).on_hover_text("Salva le modifiche in questo stile").clicked() {
++                save_cur(st);
++            }
++            if ui.button("🗑").on_hover_text("Elimina questo stile").clicked() {
++                do_delete = true;
++            }
++        });
++    });
++    if !open {
++        app.jarvis_ui.copy_style.open = false;
++    }
++    if do_delete {
++        let st = &mut app.jarvis_ui.copy_style;
++        if let Some(i) = st.cur {
++            let _ = std::fs::remove_dir_all(&st.list[i].1);
++            st.cur = None;
++            reload(st, None);
++        }
++    }
++    if do_learn {
++        learn(app, ctx);
++    }
++    if do_apply {
++        if app.jarvis_ui.copy_style.dirty {
++            save_cur(&mut app.jarvis_ui.copy_style);
++        }
++        apply(app);
++    }
++}
 diff --git a/crates/ui-egui/src/jarvis_titles.rs b/crates/ui-egui/src/jarvis_titles.rs
 new file mode 100644
 index 00000000..9c8196e6
@@ -5852,10 +6556,10 @@ index 00000000..f3d11ea5
 +}
 diff --git a/crates/ui-egui/src/jarvis_ui.rs b/crates/ui-egui/src/jarvis_ui.rs
 new file mode 100644
-index 00000000..56511c45
+index 00000000..2805f182
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_ui.rs
-@@ -0,0 +1,1209 @@
+@@ -0,0 +1,1217 @@
 +//! Jarvis Composer: finestra con sottotitoli animati, transizioni ed effetti (FilmCraft Jarvis).
 +
 +use serde_json::{Value, json};
@@ -5907,6 +6611,8 @@ index 00000000..56511c45
 +    pub(crate) track_prompt: String,
 +    /// finestra "Impagina verticale"
 +    pub(crate) vert: crate::jarvis_vertical::Vert,
++    /// finestra "Copia stile"
++    pub(crate) copy_style: crate::jarvis_style::Sty,
 +    /// aggiornamento: controllo fatto, versione nuova (tag, url), scartato
 +    upd_checked: bool,
 +    upd: std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>,
@@ -5965,6 +6671,7 @@ index 00000000..56511c45
 +            track_win: false,
 +            track_prompt: String::new(),
 +            vert: Default::default(),
++            copy_style: Default::default(),
 +            upd_checked: false,
 +            upd: Default::default(),
 +            upd_dismissed: false,
@@ -5999,6 +6706,7 @@ index 00000000..56511c45
 +    crate::jarvis_track::window(app, ctx);
 +    crate::jarvis_vertical::watch(app);
 +    crate::jarvis_vertical::window(app, ctx);
++    crate::jarvis_style::window(app, ctx);
 +    learn_snapshot(app);
 +    composer_drag(app, ctx);
 +    if !app.jarvis_ui.presets_checked {
@@ -6961,6 +7669,10 @@ index 00000000..56511c45
 +        app.jarvis_ui.track_win = true;
 +        ui.close();
 +    }
++    if ui.button("🎨 Copia stile da un video montato…").on_hover_text("Jarvis impara lo stile di un video già editato (tagli, zoom, sottotitoli, colore, suoni) e lo rifà sulla clip selezionata").clicked() {
++        crate::jarvis_style::open(app);
++        ui.close();
++    }
 +    if ui.button("📐 Impagina verticale (cam, sfondo sfocato, gioco)…").on_hover_text("Le clip selezionate (o tutti i video della sequenza): scegli dove sta la cam e il gioco, e Jarvis li impagina in verticale").clicked() {
 +        let mut ids: Vec<u64> = filmcraft_engine::jarvis::vertical_targets(&app.session).into_iter().map(|t| t.0.0).collect();
 +        if ids.is_empty() {
@@ -7067,10 +7779,10 @@ index 00000000..56511c45
 +}
 diff --git a/crates/ui-egui/src/jarvis_vertical.rs b/crates/ui-egui/src/jarvis_vertical.rs
 new file mode 100644
-index 00000000..d00f4c91
+index 00000000..b61ffc3f
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_vertical.rs
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,432 @@
 +//! Jarvis: "Impagina verticale". Quando metti un video orizzontale in una sequenza verticale (o dal
 +//! tasto destro) si apre una finestra dove scegli, con l'anteprima dal vivo: dove sta la cam e dove il
 +//! gioco nel video, cam sopra o sotto, quanto è alta, lo sfondo sfocato dietro la cam, margini…
@@ -7139,6 +7851,23 @@ index 00000000..d00f4c91
 +
 +fn look(v: &mut Vert) -> &mut Look {
 +    v.look.get_or_insert_with(load_look)
++}
++
++/// Imposta la finestra come uno stile di "Copia stile" (`layout`: split, bg, cam_bottom, cam_fill, blur).
++pub(crate) fn preset(app: &mut FilmcraftApp, lay: &Value) {
++    let l = look(&mut app.jarvis_ui.vert);
++    l.cam_on = true;
++    if let Some(x) = lay["split"].as_f64() {
++        l.split = (x as f32).clamp(0.15, 0.75);
++    }
++    if let Some(b) = lay["bg"].as_str() {
++        l.bg = b.to_string();
++    }
++    l.cam_bottom = lay["cam_bottom"].as_bool().unwrap_or(false);
++    l.cam_fill = lay["cam_fill"].as_bool().unwrap_or(false);
++    if let Some(b) = lay["blur"].as_f64() {
++        l.blur = b as f32;
++    }
 +}
 +
 +/// Apre la finestra per queste clip (prende la prima come anteprima).
@@ -7487,10 +8216,10 @@ index 00000000..d00f4c91
 +#[allow(dead_code)]
 +fn _unused(_: Vec2) {}
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index 65912ba7..b412c4e9 100644
+index 65912ba7..8a30d6dd 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
-@@ -81,6 +81,15 @@ pub mod state;
+@@ -81,6 +81,16 @@ pub mod state;
  pub mod theme;
  mod theme_favorites;
  pub mod updates_ui;
@@ -7500,13 +8229,14 @@ index 65912ba7..b412c4e9 100644
 +pub(crate) mod jarvis_audio;
 +pub(crate) mod jarvis_track;
 +pub(crate) mod jarvis_vertical;
++pub(crate) mod jarvis_style;
 +pub(crate) mod jarvis_sounds;
 +pub(crate) mod jarvis_anims;
 +pub(crate) mod jarvis_social;
  pub mod widgets;
  
  use std::collections::{HashMap, VecDeque};
-@@ -234,6 +243,7 @@ pub struct FilmcraftApp {
+@@ -234,6 +244,7 @@ pub struct FilmcraftApp {
      pub hooks: HostHooks,
      pub dialog: Option<Dialog>,
      pub(crate) updates_rt: updates_ui::Runtime,
@@ -7514,7 +8244,7 @@ index 65912ba7..b412c4e9 100644
      pub file_dialogs: panels::file_dialogs::FileDialogState,
      /// The native file dialog the host is showing ([`Self::pick`]).
      native_dialog: Option<native_dialogs::PendingDialog>,
-@@ -383,6 +393,8 @@ pub struct FilmcraftApp {
+@@ -383,6 +394,8 @@ pub struct FilmcraftApp {
      fonts_ready: bool,
      pub integrated_titlebar: bool,
      pub last_timeline_width: f32,

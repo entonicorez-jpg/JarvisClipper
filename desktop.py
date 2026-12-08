@@ -86,6 +86,16 @@ if __name__ == "__main__":
             traceback.print_exc()
             ok = False
         os._exit(0 if ok else 1)
+    if "--style-learn" in sys.argv:
+        # chiamato da FilmCraft Jarvis: "Copia stile" impara lo stile da un video montato
+        i = sys.argv.index("--style-learn")
+        try:
+            from core import style_copy
+            ok = style_copy.run(sys.argv[i + 1], sys.argv[i + 2])
+        except Exception:
+            traceback.print_exc()
+            ok = False
+        os._exit(0 if ok else 1)
     if "--proxy" in sys.argv:
         # chiamato da FilmCraft Jarvis: copie leggere dei video per la preview
         i = sys.argv.index("--proxy")
