@@ -7779,10 +7779,10 @@ index 00000000..2805f182
 +}
 diff --git a/crates/ui-egui/src/jarvis_vertical.rs b/crates/ui-egui/src/jarvis_vertical.rs
 new file mode 100644
-index 00000000..b61ffc3f
+index 00000000..f887af96
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_vertical.rs
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,438 @@
 +//! Jarvis: "Impagina verticale". Quando metti un video orizzontale in una sequenza verticale (o dal
 +//! tasto destro) si apre una finestra dove scegli, con l'anteprima dal vivo: dove sta la cam e dove il
 +//! gioco nel video, cam sopra o sotto, quanto è alta, lo sfondo sfocato dietro la cam, margini…
@@ -7830,6 +7830,9 @@ index 00000000..b61ffc3f
 +    game: [f32; 4],
 +    look: Option<Look>,
 +    seen: HashSet<u64>,
++    /// (sequenza, media) già visti: la finestra si apre solo per un video NUOVO nella sequenza,
++    /// non per i pezzi che nascono da tagli, annulla/ripeti, incolla…
++    seen_media: HashSet<(u64, u64)>,
 +    seeded: HashSet<u64>,
 +    drag: Option<(u8, u8, Pos2, [f32; 4])>,
 +}
@@ -7903,10 +7906,13 @@ index 00000000..b61ffc3f
 +    if !v.seeded.contains(&seq.0) {
 +        v.seeded.insert(seq.0);
 +        v.seen.extend(ids.iter().map(|x| x.0));
++        v.seen_media.extend(ids.iter().map(|x| (seq.0, x.1.0)));
 +        return;
 +    }
 +    for (id, item, name) in &ids {
-+        if v.seen.insert(*id) && vertical && !["GIOCO", "CAM", "SFONDO SFUMATO"].contains(&name.as_str()) {
++        let new_clip = v.seen.insert(*id);
++        let new_media = v.seen_media.insert((seq.0, item.0));
++        if new_clip && new_media && vertical && !["GIOCO", "CAM", "SFONDO SFUMATO"].contains(&name.as_str()) {
 +            fresh.push((*id, *item));
 +        }
 +    }
