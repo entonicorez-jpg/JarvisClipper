@@ -3465,7 +3465,7 @@ index 00000000..932ac705
 +}
 diff --git a/crates/engine/src/jarvis_style.rs b/crates/engine/src/jarvis_style.rs
 new file mode 100644
-index 00000000..376ac496
+index 00000000..d066762c
 --- /dev/null
 +++ b/crates/engine/src/jarvis_style.rs
 @@ -0,0 +1,584 @@
@@ -3796,7 +3796,7 @@ index 00000000..376ac496
 +                for k in ["scale_width", "scale_height"] {
 +                    let mut prm = Param::new(ParamValue::Float(keys[0].1));
 +                    for (t, v, _) in &keys {
-+                        prm.put_keyframe(Tick((*t).min(dur.0)), ParamValue::Float(*v));
++                        prm.put_keyframe(Tick((*t).min(dur.0 - fd.0).max(0)), ParamValue::Float(*v));
 +                    }
 +                    for (kf, (_, _, it)) in prm.keyframes.iter_mut().zip(keys.iter()) {
 +                        kf.interp = *it;
@@ -3904,7 +3904,7 @@ index 00000000..376ac496
 +                let mut prm = Param::new(ParamValue::Float(keys[0].1));
 +                if keys.len() > 1 {
 +                    for (t, v) in keys {
-+                        prm.put_keyframe(Tick((*t).min(dur.0)), ParamValue::Float(*v));
++                        prm.put_keyframe(Tick((*t).min(dur.0 - fd.0).max(0)), ParamValue::Float(*v));
 +                    }
 +                    for kf in &mut prm.keyframes {
 +                        kf.interp = if ease { Interpolation::AutoBezier } else { Interpolation::EaseOut };
@@ -8613,6 +8613,202 @@ index 6bbce147..0dd8591a 100644
          "app.checkForUpdates" => {
              let _ = crate::updates_ui::check(app);
              return Ok(serde_json::Value::Null);
+diff --git a/crates/ui-egui/src/panels/effect_controls.rs b/crates/ui-egui/src/panels/effect_controls.rs
+index b5c0e06c..e4b9d846 100644
+--- a/crates/ui-egui/src/panels/effect_controls.rs
++++ b/crates/ui-egui/src/panels/effect_controls.rs
+@@ -254,19 +254,46 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+     pill(ui, Rect::from_min_size(head.min + vec2(half + 6.0, 0.0), vec2(half, 24.0)), &format!("{} · {}", seq_name(app), it.name), true);
+     // keyframe lane header, as Premiere's: a time ruler over the clip's stretch of the sequence,
+     // which the playhead's handle rides on, and the clip's bar under it
+-    let lane = Rect::from_min_max(pos2(split + 4.0, rect.min.y + 4.0), pos2(rect.max.x - 6.0, rect.max.y - 26.0));
+-    ui.painter().rect_filled(lane, 0.0, t.tl_bg);
++    // Jarvis: the lane can be zoomed (Ctrl + rotellina, i tasti − / + in basso) and scrolled
++    // (Shift + rotellina o la barra in basso). `vis` is the part on screen; `lane` is the whole
++    // clip at the current zoom, of which `vis` shows a window.
++    let vis = Rect::from_min_max(pos2(split + 4.0, rect.min.y + 4.0), pos2(rect.max.x - 6.0, rect.max.y - 26.0));
++    {
++        let zoom0 = if app.ui.ec_zoom < 1.0 { 1.0 } else { app.ui.ec_zoom };
++        if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
++            && vis.contains(pos)
++        {
++            let (zd, dx) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.x));
++            if (zd - 1.0).abs() > 1e-4 {
++                // zoom around the pointer
++                let f = (app.ui.ec_off + (pos.x - vis.min.x) / (vis.width() * zoom0)).clamp(0.0, 1.0);
++                let z = (zoom0 * zd).clamp(1.0, 64.0);
++                app.ui.ec_zoom = z;
++                app.ui.ec_off = f - (pos.x - vis.min.x) / (vis.width() * z);
++            } else if dx.abs() > 0.0 && zoom0 > 1.0 {
++                app.ui.ec_off -= dx / (vis.width() * zoom0);
++            }
++        }
++    }
++    let zoom = app.ui.ec_zoom.clamp(1.0, 64.0);
++    app.ui.ec_zoom = zoom;
++    app.ui.ec_off = app.ui.ec_off.clamp(0.0, (1.0 - 1.0 / zoom).max(0.0));
++    let vw = vis.width() * zoom;
++    let lx0 = vis.min.x - app.ui.ec_off * vw;
++    let lane = Rect::from_min_max(pos2(lx0, vis.min.y), pos2(lx0 + vw, vis.max.y));
++    app.ui.ec_vis = (zoom > 1.0).then_some(vis);
++    ui.painter().rect_filled(vis, 0.0, t.tl_bg);
+     let dur = it.duration.0.max(1) as f64;
+     let lx = |tk: Tick| -> f32 { lane.min.x + (((tk - it.start).0 as f64 / dur) as f32).clamp(0.0, 1.0) * lane.width() };
+     let rate = seq.settings.frame_rate;
+     let ruler = Rect::from_min_max(lane.min, pos2(lane.max.x, lane.min.y + RULER_H));
+     let bar = Rect::from_min_max(pos2(lane.min.x, ruler.max.y + 4.0), pos2(lane.max.x, ruler.max.y + 4.0 + CLIP_BAR_H));
+-    let scrub = Rect::from_min_max(ruler.min, bar.max);
+-    app.auto.add("effectControls.lane", lane, "keyframe lane");
++    let scrub = Rect::from_min_max(pos2(vis.min.x, ruler.min.y), pos2(vis.max.x, bar.max.y));
++    app.auto.add("effectControls.lane", vis, "keyframe lane");
+     app.auto.add("effectControls.ruler", scrub, "time ruler");
+     let body = Rect::from_min_max(pos2(rect.min.x, head.max.y + 4.0), pos2(split, rect.max.y - 26.0));
+     let mut actions: Vec<(String, Value)> = Vec::new();
+-    let selection_area = Rect::from_min_max(pos2(lane.min.x, bar.max.y), lane.max).intersect(ui.clip_rect());
++    let selection_area = Rect::from_min_max(pos2(vis.min.x, bar.max.y), vis.max).intersect(ui.clip_rect());
+     let mut keys = Interaction::begin(app, ui, selection_area, clip.0);
+     // the rows span the list and the keyframe area: the wheel scrolls anywhere over them and the
+     // scrollbar sits at the panel's right edge (#643)
+@@ -413,10 +440,50 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+     let _ = scroll_out;
+     // the ruler and the clip's bar, painted after the rows so rows scrolled up under them (their
+     // lines and keyframes) stay hidden
+-    ui.painter().rect_filled(Rect::from_min_max(lane.min, pos2(lane.max.x, bar.max.y)), 0.0, t.tl_bg);
+-    paint_ruler(ui.painter(), ruler, &it, rate, seq.settings.drop_frame, &t);
+-    ui.painter().rect_filled(bar.shrink2(vec2(0.0, 2.0)), 2.0, t.clip_bar_bg);
+-    ui.painter().with_clip_rect(bar).text(pos2(bar.min.x + 4.0, bar.center().y), Align2::LEFT_CENTER, &it.name, Tokens::ui(10.0), t.text);
++    let vp = ui.painter().with_clip_rect(vis);
++    vp.rect_filled(Rect::from_min_max(pos2(vis.min.x, lane.min.y), pos2(vis.max.x, bar.max.y)), 0.0, t.tl_bg);
++    paint_ruler(&vp, ruler, &it, rate, seq.settings.drop_frame, &t);
++    vp.rect_filled(bar.shrink2(vec2(0.0, 2.0)), 2.0, t.clip_bar_bg);
++    vp.with_clip_rect(bar).text(pos2(bar.min.x.max(vis.min.x) + 4.0, bar.center().y), Align2::LEFT_CENTER, &it.name, Tokens::ui(10.0), t.text);
++    // Jarvis: zoom bar under the lane — − / + and a scrollbar to move along the clip
++    {
++        let fy = rect.max.y - 13.0;
++        let minus = Rect::from_center_size(pos2(rect.max.x - 46.0, fy), vec2(18.0, 18.0));
++        let plus = Rect::from_center_size(pos2(rect.max.x - 22.0, fy), vec2(18.0, 18.0));
++        let track = Rect::from_min_max(pos2((split + 140.0).min(minus.min.x - 10.0), fy - 4.0), pos2(minus.min.x - 10.0, fy + 4.0));
++        for (r, txt, f) in [(minus, "−", 1.0 / 1.5), (plus, "+", 1.5)] {
++            let resp = ui.interact(r, egui::Id::unique(("ec-zoom", txt)), Sense::click()).on_hover_text(if f > 1.0 { tl!("Zoom in on the keyframes (Ctrl + wheel)") } else { tl!("Zoom out") });
++            ui.painter().rect_filled(r, 3.0, if resp.hovered() { t.hover } else { t.panel_bg });
++            ui.painter().text(r.center(), Align2::CENTER_CENTER, txt, Tokens::semibold(13.0), t.text);
++            if resp.clicked() {
++                let z = (zoom * f).clamp(1.0, 64.0);
++                // keep the playhead (or the middle) where it is
++                let ph_f = if ph >= it.start && ph <= it.end() { ((ph - it.start).0 as f64 / dur) as f32 } else { app.ui.ec_off + 0.5 / zoom };
++                app.ui.ec_off = ph_f - 0.5 / z;
++                app.ui.ec_zoom = z;
++            }
++        }
++        app.auto.add("effectControls.zoomOut", minus, "zoom out");
++        app.auto.add("effectControls.zoomIn", plus, "zoom in");
++        if zoom > 1.0 && track.width() > 20.0 {
++            ui.painter().rect_filled(track, 4.0, t.panel_bg);
++            let thumb = Rect::from_min_size(pos2(track.min.x + app.ui.ec_off * track.width(), track.min.y), vec2((track.width() / zoom).max(12.0), track.height()));
++            let tresp = ui.interact(track, egui::Id::unique("ec-zoom-scroll"), Sense::click_and_drag());
++            ui.painter().rect_filled(thumb, 4.0, if tresp.hovered() || tresp.dragged() { t.accent } else { t.text_dim });
++            if tresp.dragged() {
++                app.ui.ec_off += tresp.drag_delta().x / track.width();
++            } else if tresp.clicked()
++                && let Some(p) = tresp.interact_pointer_pos()
++            {
++                app.ui.ec_off = (p.x - track.min.x) / track.width() - 0.5 / zoom;
++            }
++            if tresp.double_clicked() {
++                app.ui.ec_zoom = 1.0;
++                app.ui.ec_off = 0.0;
++            }
++            app.auto.add("effectControls.zoomScroll", track, "keyframe zoom scrollbar");
++        }
++    }
+     // click or drag anywhere on the ruler (or the bar) to move the playhead (after the rows, which
+     // reach under it, so it gets the pointer first)
+     let sresp = ui.interact(scrub, egui::Id::unique(("ec-scrub", clip.0)), Sense::click_and_drag());
+@@ -446,7 +513,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+     ui.painter().line_segment([pos2(split + 1.5, rect.min.y), pos2(split + 1.5, rect.max.y - 26.0)], Stroke::new(1.0, dcol));
+     app.auto.add("effectControls.divider", divider, "divider");
+     // playhead: a handle on the ruler and a line down the lane, while it is on the clip
+-    if ph >= it.start && ph <= it.end() {
++    if ph >= it.start && ph <= it.end() && vis.x_range().contains(lx(ph)) {
+         let px = lx(ph);
+         let (top, tip) = (ruler.max.y - 13.0, ruler.max.y);
+         let head = vec![pos2(px - 5.0, top), pos2(px + 5.0, top), pos2(px + 5.0, tip - 5.0), pos2(px, tip), pos2(px - 5.0, tip - 5.0)];
+@@ -458,6 +525,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+     let tc = filmcraft_time::format_time(ph, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48000);
+     ui.painter().text(pos2(rect.min.x + 10.0, rect.max.y - 13.0), Align2::LEFT_CENTER, tc, Tokens::mono(13.0), t.timecode);
+     keys.finish(app, ui);
++    app.ui.ec_vis = None;
+     run(app, ui.ctx(), actions);
+ }
+ 
+@@ -785,6 +853,11 @@ pub(crate) fn param_row(
+     if param.is_animated() {
+         let y = r.center().y;
+         let dur = it.duration.0.max(1) as f64;
++        // Jarvis: with the lane zoomed only the part on screen takes keyframes
++        let saved_clip = ui.clip_rect();
++        if let Some(v) = app.ui.ec_vis {
++            ui.set_clip_rect(Rect::from_min_max(pos2(v.min.x.max(saved_clip.min.x), saved_clip.min.y), pos2(v.max.x.min(saved_clip.max.x), saved_clip.max.y)));
++        }
+         for k in &param.keyframes {
+             let tl = timeline_time_of(it, k.time);
+             let f = ((tl - it.start).0 as f64 / dur) as f32;
+@@ -807,6 +880,7 @@ pub(crate) fn param_row(
+                 keyframe_menu(app, ui, KeyframeRef { clip: clip.0, effect: idx, param: pd.id.to_string(), mask, time: k.time }, k.interp, actions);
+             });
+         }
++        ui.set_clip_rect(saved_clip);
+     }
+ }
+ 
+@@ -1469,6 +1543,13 @@ pub(crate) fn graph_rows(
+     let (vr, _) = ui.allocate_exact_size(vec2(body.width(), 110.0), Sense::hover());
+     let (velr, _) = ui.allocate_exact_size(vec2(body.width(), 64.0), Sense::hover());
+     row_line(ui, velr, lane, &t);
++    // Jarvis: labels sit in the list (unclipped painter), curves and keyframes only on the
++    // visible part of a zoomed lane
++    let saved_clip = ui.clip_rect();
++    let pf = ui.painter().clone();
++    if let Some(v) = app.ui.ec_vis {
++        ui.set_clip_rect(Rect::from_min_max(pos2(v.min.x.max(saved_clip.min.x), saved_clip.min.y), pos2(v.max.x.min(saved_clip.max.x), saved_clip.max.y)));
++    }
+     let speed = it.speed.abs().max(1e-6);
+     let dur = it.duration.0.max(1) as f64;
+     // The media time shown at lane fraction `f`; a reversed clip runs backwards from its out point.
+@@ -1569,13 +1650,13 @@ pub(crate) fn graph_rows(
+     }
+     // range labels in the property column
+     let dec = if let ParamKind::Float { decimals, .. } = pd.kind { decimals as usize } else { 1 };
+-    p.text(pos2(vr.max.x - 30.0, area.min.y + 6.0), Align2::RIGHT_CENTER, format!("{hi:.dec$}"), Tokens::ui(10.0), t.text_dim);
+-    p.text(pos2(vr.max.x - 30.0, area.max.y - 6.0), Align2::RIGHT_CENTER, format!("{lo:.dec$}"), Tokens::ui(10.0), t.text_dim);
+-    p.text(pos2(vr.min.x + 44.0, area.center().y), Align2::LEFT_CENTER, tl!("Value"), Tokens::ui(11.0), t.text_dim);
++    pf.text(pos2(vr.max.x - 30.0, area.min.y + 6.0), Align2::RIGHT_CENTER, format!("{hi:.dec$}"), Tokens::ui(10.0), t.text_dim);
++    pf.text(pos2(vr.max.x - 30.0, area.max.y - 6.0), Align2::RIGHT_CENTER, format!("{lo:.dec$}"), Tokens::ui(10.0), t.text_dim);
++    pf.text(pos2(vr.min.x + 44.0, area.center().y), Align2::LEFT_CENTER, tl!("Value"), Tokens::ui(11.0), t.text_dim);
+     let curve_color = |c: usize| if c == 0 { t.accent } else { Y_CURVE };
+     if curves > 1 {
+-        p.text(pos2(vr.min.x + 44.0, area.center().y + 14.0), Align2::LEFT_CENTER, "X", Tokens::ui(10.5), curve_color(0));
+-        p.text(pos2(vr.min.x + 58.0, area.center().y + 14.0), Align2::LEFT_CENTER, "Y", Tokens::ui(10.5), curve_color(1));
++        pf.text(pos2(vr.min.x + 44.0, area.center().y + 14.0), Align2::LEFT_CENTER, "X", Tokens::ui(10.5), curve_color(0));
++        pf.text(pos2(vr.min.x + 58.0, area.center().y + 14.0), Align2::LEFT_CENTER, "Y", Tokens::ui(10.5), curve_color(1));
+     }
+     for c in 0..curves {
+         let line: Vec<Pos2> =
+@@ -1602,11 +1683,12 @@ pub(crate) fn graph_rows(
+     p.line_segment([pos2(varea.min.x, varea.center().y), pos2(varea.max.x, varea.center().y)], Stroke::new(1.0, t.keyframe_plot_axis));
+     let vline: Vec<Pos2> = vel.iter().enumerate().filter(|(_, v)| v.is_finite()).map(|(i, v)| pos2(x_of((i as f32 + 0.5) / n as f32), vy(*v))).collect();
+     p.add(egui::Shape::line(vline, Stroke::new(1.2, Color32::from_rgb(0xd0, 0xa0, 0x40))));
+-    p.text(pos2(velr.min.x + 44.0, varea.center().y), Align2::LEFT_CENTER, tl!("Velocity"), Tokens::ui(11.0), t.text_dim);
+-    p.text(pos2(velr.max.x - 30.0, varea.min.y + 6.0), Align2::RIGHT_CENTER, format!("{vmax:.1}/s"), Tokens::ui(10.0), t.text_dim);
++    pf.text(pos2(velr.min.x + 44.0, varea.center().y), Align2::LEFT_CENTER, tl!("Velocity"), Tokens::ui(11.0), t.text_dim);
++    pf.text(pos2(velr.max.x - 30.0, varea.min.y + 6.0), Align2::RIGHT_CENTER, format!("{vmax:.1}/s"), Tokens::ui(10.0), t.text_dim);
+     let p = p.clone();
+     // keyframes + handles
+     draw_graph_keyframes(app, ui, &p, clip, idx, mask, pd, param, it, lane, lo, hi, area, actions, keys);
++    ui.set_clip_rect(saved_clip);
+ }
+ 
+ /// One parameter's keyframe diamonds on its graph, with the Bezier influence handles.
 diff --git a/crates/ui-egui/src/panels/export_mode.rs b/crates/ui-egui/src/panels/export_mode.rs
 index 9b38ec98..fc8a3b1f 100644
 --- a/crates/ui-egui/src/panels/export_mode.rs
@@ -9776,7 +9972,7 @@ index a06589d2..a3c87514 100644
  mod tests {
      use super::*;
 diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
-index 29c42c5e..935192ea 100644
+index 29c42c5e..0540caec 100644
 --- a/crates/ui-egui/src/state.rs
 +++ b/crates/ui-egui/src/state.rs
 @@ -189,6 +189,9 @@ pub struct TimelineView {
@@ -9797,6 +9993,32 @@ index 29c42c5e..935192ea 100644
              header_w: 204.0,
              show_thumbnails: true,
              thumbnail_mode: ThumbnailMode::Head,
+@@ -480,6 +484,15 @@ pub struct UiState {
+     /// share of the panel). Dragging the divider sets it (#643).
+     #[serde(default)]
+     pub effect_controls_split: f32,
++    /// Jarvis: zoom of Effect Controls' keyframe lane (1 = the whole clip) and the share of the
++    /// zoomed lane scrolled off its left edge.
++    #[serde(skip)]
++    pub ec_zoom: f32,
++    #[serde(skip)]
++    pub ec_off: f32,
++    /// The part of the keyframe lane on screen this frame (rows clip their keyframes to it).
++    #[serde(skip)]
++    pub ec_vis: Option<egui::Rect>,
+     pub show_menu_bar: bool,
+     /// The header bar (Home, Import, Edit, Export, workspaces). An app that embeds FilmCraft can hide it.
+     #[serde(default = "shown")]
+@@ -1047,6 +1060,9 @@ impl Default for UiState {
+             lumetri_grid_folder: None,
+             collapsed_fx: vec![],
+             effect_controls_split: 0.0,
++            ec_zoom: 1.0,
++            ec_off: 0.0,
++            ec_vis: None,
+             show_menu_bar: true,
+             show_header: true,
+             show_status_bar: true,
 diff --git a/packaging/windows/package.ps1 b/packaging/windows/package.ps1
 index 67cdd5da..12f5a464 100644
 --- a/packaging/windows/package.ps1
