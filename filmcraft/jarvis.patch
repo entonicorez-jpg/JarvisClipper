@@ -3465,10 +3465,10 @@ index 00000000..932ac705
 +}
 diff --git a/crates/engine/src/jarvis_style.rs b/crates/engine/src/jarvis_style.rs
 new file mode 100644
-index 00000000..409137a5
+index 00000000..376ac496
 --- /dev/null
 +++ b/crates/engine/src/jarvis_style.rs
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,584 @@
 +//! Jarvis "Copia stile": rifà sulla clip grezza lo stile di un video già montato.
 +//!
 +//! Lo stile (`stile.json`, vedi Jarvis Clipper `core/style_copy.py`) dice: quanto restano lunghe
@@ -3490,7 +3490,30 @@ index 00000000..409137a5
 +use crate::{EngineError, Result, Session};
 +
 +pub fn commands() -> Vec<CommandSpec> {
-+    vec![CommandSpec {
++    vec![
++    CommandSpec {
++        id: "jarvis.removeRanges",
++        label: "Jarvis: Togli tratti",
++        menu: &["Sequence", "Jarvis"],
++        shortcut: None,
++        params: r#"{"ranges":[[start_s,end_s]…]} (secondi di sequenza; tolti in ripple da tutte le tracce)"#,
++        enabled: has_seq,
++        run: remove_ranges_cmd,
++        journal: true,
++        named: crate::commands::NamedKeys::NONE,
++    },
++    CommandSpec {
++        id: "jarvis.zoomLayers",
++        label: "Jarvis: Zoom con livelli di regolazione",
++        menu: &["Sequence", "Jarvis"],
++        shortcut: None,
++        params: r#"{"events":[{"s","e","scale"?,"cx"?,"cy"?}], "scale"?:1.2, "zoomIn"?:0.25, "dezoom"?:0.3, "drift"?:0.04, "shutter"?:360, "cx"?,"cy"? (0..1)}"#,
++        enabled: has_seq,
++        run: zoom_layers_cmd,
++        journal: true,
++        named: crate::commands::NamedKeys::NONE,
++    },
++    CommandSpec {
 +        id: "jarvis.applyStyle",
 +        label: "Jarvis: Copia stile",
 +        menu: &["Sequence", "Jarvis"],
@@ -3501,6 +3524,42 @@ index 00000000..409137a5
 +        journal: true,
 +        named: crate::commands::NamedKeys::NONE,
 +    }]
++}
++
++/// `jarvis.removeRanges`: toglie in ripple i tratti dati (secondi della sequenza), dall'ultimo al primo.
++fn remove_ranges_cmd(s: &mut Session, p: &Value) -> Result<Value> {
++    let tps = filmcraft_time::TICKS_PER_SECOND as f64;
++    let rate = s.sequence_rate();
++    let mut v: Vec<(f64, f64)> = p["ranges"].as_array().ok_or_else(|| bad("jarvis.removeRanges", "manca ranges"))?.iter().filter_map(|r| Some((r[0].as_f64()?, r[1].as_f64()?))).filter(|(a, b)| b > a).collect();
++    v.sort_by(|a, b| a.0.total_cmp(&b.0));
++    // unisce quelli che si toccano
++    let mut m: Vec<(f64, f64)> = Vec::new();
++    for (a, b) in v {
++        match m.last_mut() {
++            Some(l) if a <= l.1 => l.1 = l.1.max(b),
++            _ => m.push((a, b)),
++        }
++    }
++    let ranges: Vec<TimeRange> = m.iter().map(|(a, b)| TimeRange::from_bounds(rate.snap_nearest(Tick((a * tps) as i64)), rate.snap_nearest(Tick((b * tps) as i64)))).filter(|r| r.duration > Tick::ZERO).collect();
++    crate::transcript::remove_ranges(s, "Jarvis: togli tratti", ranges)
++}
++
++/// `jarvis.zoomLayers`: per ogni momento un livello ZOOM (viola, Trasformazione con motion blur:
++/// entra in `zoomIn` s e poi spinge piano verso il punto cx,cy) e un DEZOOM corto (arancione).
++fn zoom_layers_cmd(s: &mut Session, p: &Value) -> Result<Value> {
++    let tps = filmcraft_time::TICKS_PER_SECOND as f64;
++    let ev: Vec<(Tick, Tick, f64, f64, f64)> = p["events"]
++        .as_array()
++        .ok_or_else(|| bad("jarvis.zoomLayers", "manca events"))?
++        .iter()
++        .filter_map(|e| {
++            let a = e["s"].as_f64()?;
++            let b = e["e"].as_f64()?;
++            (b > a).then(|| (Tick((a * tps) as i64), Tick((b * tps) as i64), f(e, "scale", f(p, "scale", 1.2)), f(e, "cx", f(p, "cx", 0.5)), f(e, "cy", f(p, "cy", 0.5))))
++        })
++        .collect();
++    let n = place_zooms(s, &ev, f(p, "zoomIn", 0.25), f(p, "dezoom", 0.3), f(p, "drift", 0.04), f(p, "shutter", 360.0), None)?;
++    Ok(json!({"zooms": n}))
 +}
 +
 +fn on(v: &Value) -> bool {
@@ -3680,6 +3739,104 @@ index 00000000..409137a5
 +}
 +
 +pub const ZOOM_TRACK: &str = "Zoom Jarvis";
++
++/// Mette ZOOM (viola) + DEZOOM (arancione) per ogni (inizio, fine, scala, cx, cy) sulla traccia "Zoom Jarvis".
++fn place_zooms(s: &mut Session, ev: &[(Tick, Tick, f64, f64, f64)], zin: f64, dz_s: f64, drift: f64, shutter: f64, above: Option<HashSet<TrackId>>) -> Result<usize> {
++    if ev.is_empty() {
++        return Ok(0);
++    }
++    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
++    let rate = s.sequence_rate();
++    let fd = rate.frame_duration();
++    let tps = filmcraft_time::TICKS_PER_SECOND as f64;
++    let (w, h, end_all, vid_tracks) = s
++        .active_sequence()
++        .map(|q| (q.settings.width as f64, q.settings.height as f64, q.duration(), q.video_tracks.iter().filter(|t| t.items.iter().any(|i| i.name != "ZOOM" && i.name != "DEZOOM")).map(|t| t.id).collect::<HashSet<_>>()))
++        .ok_or(EngineError::NoSequence)?;
++    let above = above.unwrap_or(vid_tracks);
++    let mut ev = ev.to_vec();
++    ev.sort_by_key(|e| e.0);
++    let n = ev.len();
++    s.edit("Jarvis: zoom", |pr, _| {
++        let adj = pr.items.iter().find(|(_, i)| i.name == "Zoom (Jarvis)" && matches!(i.kind, filmcraft_project::ItemKind::AdjustmentLayer { .. })).map(|(id, _)| *id);
++        let adj = match adj {
++            Some(a) => a,
++            None => pr.add_item("Zoom (Jarvis)", filmcraft_project::Label::Purple, filmcraft_project::ItemKind::AdjustmentLayer { width: w as u32, height: h as u32, rate, duration: Tick::from_seconds_f64(36_000.0) }, None),
++        };
++        let mut placed = Vec::new();
++        for (i, (a, b, scale, cx, cy)) in ev.iter().enumerate() {
++            let next = ev.get(i + 1).map(|x| x.0).unwrap_or(end_all);
++            let z = scale.clamp(1.01, 3.0) * 100.0;
++            let mut zb = Tick((*b).0.min(next.0));
++            let mut dz = Tick((dz_s * tps) as i64);
++            if zb.0 + dz.0 > next.0 {
++                dz = Tick(dz.0.min((zb.0 - a.0) / 3).max(fd.0));
++                zb = Tick(next.0 - dz.0);
++            }
++            if zb.0 - a.0 < fd.0 * 3 {
++                continue;
++            }
++            let centre = filmcraft_geom::Vec2::new(w * cx, h * cy);
++            let len = zb.0 - a.0;
++            let zi = ((zin * tps) as i64).clamp(fd.0, len / 2);
++            let top = z * (1.0 + drift.max(0.0));
++            let mk = |pr: &mut filmcraft_project::Project, a: Tick, b: Tick, keys: Vec<(i64, f64, Interpolation)>, name: &str, label: filmcraft_project::Label| -> Option<filmcraft_project::TrackItem> {
++                let a = rate.snap_nearest(a);
++                let b = rate.snap_nearest(b);
++                let dur = Tick((b.0 - a.0).max(fd.0));
++                let mut ti = pr.make_track_item(adj, TrackKind::Video, a, TimeRange::new(Tick::ZERO, dur), rate)?;
++                ti.name = name.to_string();
++                ti.label = label;
++                let mut e = crate::jarvis::fx_instance_pub("transform")?;
++                e.params.insert("anchor".into(), Param::new(ParamValue::Vec2(centre)));
++                e.params.insert("position".into(), Param::new(ParamValue::Vec2(centre)));
++                e.params.insert("uniform_scale".into(), Param::new(ParamValue::Bool(false)));
++                e.params.insert("shutter_override".into(), Param::new(ParamValue::Bool(true)));
++                e.params.insert("shutter_angle".into(), Param::new(ParamValue::Float(shutter.clamp(0.0, 360.0))));
++                for k in ["scale_width", "scale_height"] {
++                    let mut prm = Param::new(ParamValue::Float(keys[0].1));
++                    for (t, v, _) in &keys {
++                        prm.put_keyframe(Tick((*t).min(dur.0)), ParamValue::Float(*v));
++                    }
++                    for (kf, (_, _, it)) in prm.keyframes.iter_mut().zip(keys.iter()) {
++                        kf.interp = *it;
++                    }
++                    e.params.insert(k.into(), prm);
++                }
++                ti.effects.push(e);
++                Some(ti)
++            };
++            // ZOOM: entra veloce (motion blur), poi spinge piano verso la cam fino alla fine
++            if let Some(t) = mk(pr, *a, zb, vec![(0, 100.0, Interpolation::EaseOut), (zi, z, Interpolation::Linear), (len, top, Interpolation::Linear)], "ZOOM", filmcraft_project::Label::Purple) {
++                placed.push(t);
++            }
++            // DEZOOM: corto, torna al 100%
++            if let Some(t) = mk(pr, zb, Tick(zb.0 + dz.0), vec![(0, top, Interpolation::EaseIn), (dz.0, 100.0, Interpolation::Linear)], "DEZOOM", filmcraft_project::Label::Mango) {
++                placed.push(t);
++            }
++        }
++        let new_id = TrackId(pr.alloc_id());
++        let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
++        let idx = match q.video_tracks.iter().position(|t| t.name == ZOOM_TRACK) {
++            Some(i) => i,
++            None => {
++                let at = q.video_tracks.iter().rposition(|t| above.contains(&t.id)).map_or(q.video_tracks.len(), |k| k + 1);
++                q.video_tracks.insert(at, Track::new(new_id, TrackKind::Video, ZOOM_TRACK.to_string()));
++                at
++            }
++        };
++        let tr = &mut q.video_tracks[idx];
++        for ti in placed {
++            let r = ti.range();
++            tr.items.retain(|x| !x.range().overlaps(&r));
++            tr.items.push(ti);
++        }
++        tr.sort();
++        q.check().map_err(EngineError::Other)?;
++        Ok(())
++    })?;
++    Ok(n)
++}
 +
 +/// I momenti da zoommare: i pezzi "punch" (uno ogni `every`) e, dentro i pezzi lunghi (senza tagli),
 +/// uno ogni `every` inquadrature del video di riferimento.
@@ -7944,10 +8101,10 @@ index 00000000..d8dbdf8e
 +}
 diff --git a/crates/ui-egui/src/jarvis_vertical.rs b/crates/ui-egui/src/jarvis_vertical.rs
 new file mode 100644
-index 00000000..f887af96
+index 00000000..7f613667
 --- /dev/null
 +++ b/crates/ui-egui/src/jarvis_vertical.rs
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,447 @@
 +//! Jarvis: "Impagina verticale". Quando metti un video orizzontale in una sequenza verticale (o dal
 +//! tasto destro) si apre una finestra dove scegli, con l'anteprima dal vivo: dove sta la cam e dove il
 +//! gioco nel video, cam sopra o sotto, quanto è alta, lo sfondo sfocato dietro la cam, margini…
@@ -7998,6 +8155,7 @@ index 00000000..f887af96
 +    /// (sequenza, media) già visti: la finestra si apre solo per un video NUOVO nella sequenza,
 +    /// non per i pezzi che nascono da tagli, annulla/ripeti, incolla…
 +    seen_media: HashSet<(u64, u64)>,
++    epoch: u64,
 +    seeded: HashSet<u64>,
 +    drag: Option<(u8, u8, Pos2, [f32; 4])>,
 +}
@@ -8063,6 +8221,14 @@ index 00000000..f887af96
 +/// Ogni fotogramma: se in una sequenza verticale compare un video orizzontale nuovo, apre la finestra.
 +pub(crate) fn watch(app: &mut FilmcraftApp) {
 +    let Some(seq) = app.session.state.active_sequence else { return };
++    // un progetto aperto (o nuovo) non è "un video appena messo": si ricomincia a guardare da zero
++    if app.jarvis_ui.vert.epoch != app.session.document_epoch {
++        let v = &mut app.jarvis_ui.vert;
++        v.epoch = app.session.document_epoch;
++        v.seen.clear();
++        v.seen_media.clear();
++        v.seeded.clear();
++    }
 +    let Some(q) = app.session.active_sequence() else { return };
 +    let vertical = q.settings.height > q.settings.width;
 +    let mut fresh = Vec::new();
