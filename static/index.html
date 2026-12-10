@@ -1013,7 +1013,7 @@ let YTU_T=null;
 async function ytuOpen(){$('#ytu').classList.add('on');await ytuRefresh();if(!YTU_T)YTU_T=setInterval(()=>{if($('#ytu').classList.contains('on')||((window.YTUS||{}).state||{}).running)ytuRefresh()},2000)}
 async function ytuRefresh(){const r=await api('/api/ytup');window.YTUS=r;const s=r.state||{};
   $('#ytuStatus').textContent=r.connected?('✓ collegato'+(r.channel?' a '+r.channel:'')):'non collegato';
-  $('#ytuSetup').style.display=r.connected?'none':'block';if(r.client_id&&!$('#ytuCid').value)$('#ytuCid').value=r.client_id;
+  $('#ytuSetup').style.display='block';if(r.client_id&&!$('#ytuCid').value)$('#ytuCid').value=r.client_id;
   $('#ytuBar').style.width=Math.round((s.progress||0)*100)+'%';$('#ytuGo').disabled=!!s.running;
   $('#ytuMsg').innerHTML=s.error?('⚠ '+esc(s.error)):(s.video_id?('✅ Caricato! <a href="'+s.url+'" target="_blank">Apri in YouTube Studio</a>'):esc(s.msg||''));
   $('#ytuBtn').textContent=s.running?('📤 '+Math.round((s.progress||0)*100)+'%'):'📤 YouTube'}
