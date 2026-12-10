@@ -287,6 +287,12 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
           <ul><li>Taglia i silenzi da solo</li><li>Zoom veloci sulla cam con motion blur quando reagisci</li><li>Timeline modificabile, poi Premiere o video pronto</li></ul>
           <span class="go">Monta il video →</span>
         </div>
+        <div class="mode b" onclick="ytGo()" style="border-color:#a070ff88">
+          <div class="ic">🎬</div><h3>Video YouTube completo</h3>
+          <p>Tutto in una botta, nel tuo stile gaming, direttamente in FilmCraft Jarvis.</p>
+          <ul><li>Intro col drop della musica e clip del trailer</li><li>Tagli, spam TikTok, zoom, sottotitoli, Iscriviti, SPAM KICK</li><li>Progetto FilmCraft già salvato e aperto</li></ul>
+          <span class="go">Monta tutto →</span>
+        </div>
       </div>
     </div>
 
@@ -345,6 +351,16 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
           <div class="thumbs" id="cthumbs"></div>
           <div class="ctl"><button class="sm" onclick="autoCamEdit()">🎯 Trova la cam da solo</button>
             <span class="hint">Trascina il riquadro per spostarlo, l'angolo in basso a destra per ridimensionarlo.</span></div>
+        </div>
+        <div class="panel" id="ytPanel" style="border-color:#a070ff88">
+          <h4>🎬 Video YouTube in una botta</h4>
+          <div class="hint" style="margin-bottom:8px">Metti il riquadro rosso sulla cam, controlla i file (li trovo da solo tra quelli scaricati di recente) e premi il tasto: trascrivo con la scheda video, monto tutto e apro FilmCraft con il progetto già salvato.</div>
+          <label class="field">Musica dell'intro (parte dal drop)<div class="airow"><input id="ytMusic" placeholder="nessuna"><button class="sm" onclick="ytPick('ytMusic','audio')">Scegli</button></div></label>
+          <label class="field">Trailer del gioco (clip dell'intro)<div class="airow"><input id="ytTrailer" placeholder="nessuno"><button class="sm" onclick="ytPick('ytTrailer','video')">Scegli</button></div></label>
+          <label class="field">SPAM KICK dopo l'intro<div class="airow"><input id="ytSpam" placeholder="nessuno"><button class="sm" onclick="ytPick('ytSpam','video')">Scegli</button></div></label>
+          <label class="field">% iscritti (solo se ne parli nel video)<input id="ytPct" type="number" step="0.1" min="0" max="100" placeholder="24.2" style="width:110px"></label>
+          <button class="pri big2" id="ytGoBtn" onclick="ytStart()">🎬 Monta tutto e apri FilmCraft</button>
+          <div class="hint" id="ytInfo" style="margin-top:6px">Con la chiave Gemini (Impostazioni) sceglie anche le scene del trailer giuste per ogni frase.</div>
         </div>
         <div class="panel">
           <h4>Come lo voglio</h4>
@@ -545,7 +561,7 @@ function goHome(){clearInterval(poll);PID=null;P=null;VIEW=null;edUnload();
 
 /* ---------- progetto e navigazione ---------- */
 function openProject(id){
-  PID=id;L=null;VIEW=null;R=null;CE=null;$('#home').classList.add('hidden');$('#proj').classList.remove('hidden');$('#homeBtn').classList.remove('hidden');
+  PID=id;YTD=null;L=null;VIEW=null;R=null;CE=null;$('#home').classList.add('hidden');$('#proj').classList.remove('hidden');$('#homeBtn').classList.remove('hidden');
   $('#done').style.display='none';refresh();clearInterval(poll);poll=setInterval(refresh,1200);
 }
 function viewFor(st){
@@ -602,6 +618,10 @@ async function refresh(){
     if(sig!==lastClipsSig){lastClipsSig=sig;drawClips()}
     if(p.last_export&&j.name==='export'&&!j.running&&!j.error) showDone(p.last_export);
   }
+  if(VIEW==='vEditSetup'&&$('#ytGoBtn'))$('#ytGoBtn').disabled=!!j.running;
+  if(VIEW==='vEditSetup'&&!YTD&&PID)ytLoad();
+  if(justDone&&j.name==='youtube'&&p.last_youtube){const e=p.last_youtube,d=$('#done');d.style.display='block';
+    d.innerHTML=`✅ <b>Video montato in FilmCraft Jarvis</b> in ${e.minuti} min · durata ${tcs(e.durata)} · ${e.zoom} zoom · ${e.spam} spam tagliati${e.intro?'':' · ⚠ intro non trovata (niente musica/clip)'}${e.scheda_iscritti?' · scheda iscritti messa':''}. Progetto: <code>${esc((e.progetto||'').split(/[\\/]/).pop())}</code> <button class="sm" onclick="openFolder()">Apri cartella</button>`;window.scrollTo({top:0,behavior:'smooth'})}
   if(VIEW==='vEditSetup'){$('#eGo').disabled=!!j.running;$('#backEditorBtn').classList.toggle('hidden',!p.edit)}
   if(VIEW==='vRange'&&p.strip&&R&&!R.stripImg)rangeInit(true);
   if(justDone&&j.name==='edit_ai'&&VIEW==='vEditor'){edLoad()}
@@ -961,6 +981,16 @@ async function camSave(){await api(`/api/project/${PID}/editcam`,{cam:$('#eNoCam
 $('#eNoCam').addEventListener('change',()=>{camDraw();camSave()});
 async function autoCamEdit(){const r=await api(`/api/project/${PID}/autocam`,{split:0.4});
   if(r.cam){CE.cam=r.cam;$('#eNoCam').checked=false;camDraw();camSave()}else alert('Non ho trovato la faccia: disegna il riquadro a mano.')}
+/* ---------- video YouTube completo in una botta ---------- */
+let YTD=null;
+async function ytGo(){await goStatus('edit_setup');await ytLoad();const p=$('#ytPanel');p.scrollIntoView({behavior:'smooth',block:'center'});p.style.boxShadow='0 0 0 3px #a070ff88';setTimeout(()=>p.style.boxShadow='',1800)}
+async function ytLoad(){YTD={};YTD=await api(`/api/project/${PID}/youtube`);$('#ytMusic').value=YTD.music||'';$('#ytTrailer').value=YTD.trailer||'';$('#ytSpam').value=YTD.spam_kick||'';
+  $('#ytInfo').textContent='Progetto salvato in: '+(YTD.projects||'')+(window.CFG&&window.CFG.gemini_key_set?' · Gemini sceglie le scene del trailer':' · Con la chiave Gemini sceglie anche le scene del trailer giuste per ogni frase')}
+async function ytPick(id,kind){const r=await api('/api/pick_media?kind='+kind);if(r.path)$('#'+id).value=r.path}
+async function ytStart(){await camSave();
+  const r=await api(`/api/project/${PID}/youtube`,{music:$('#ytMusic').value.trim(),trailer:$('#ytTrailer').value.trim(),spam_kick:$('#ytSpam').value.trim(),
+    avatar:YTD?YTD.avatar:'',percent:$('#ytPct').value?+$('#ytPct').value:null});
+  if(!r.ok)alert('Aspetta che finisca il lavoro in corso');else{$('#jobbar').classList.remove('hidden');window.scrollTo({top:0,behavior:'smooth'})}}
 async function startEdit(){await camSave();
   const r=await api(`/api/project/${PID}/edit/analyze`,{ritmo:$('#eRitmo').value,zoom:$('#eZoom').value,densita:$('#eDens').value,nospam:$('#eNoSpam').checked,censor:$('#eCensor').checked,model:$('#eModel').value,
     full_cam:$('#eFull').checked,blur:$('#eBlur').checked,out:$('#eOutBlur').checked?'blur':'netto',

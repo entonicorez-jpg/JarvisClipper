@@ -177,3 +177,38 @@ def open_xml(xml):
                                      cwd=os.path.dirname(e), env=env, close_fds=True,
                                      creationflags=0x00000200 if sys.platform == "win32" else 0)
     return True
+
+
+def ensure_control(timeout=150):
+    """FilmCraft Jarvis aperto da noi con il canale di controllo (lo apre se serve, vuoto)."""
+    e = exe()
+    if not e:
+        raise RuntimeError("FilmCraft Jarvis non è installato: installalo da Jarvis Clipper (Esporta per FilmCraft)")
+    pr = _live["proc"]
+    if pr is not None and pr.poll() is None and _live["port"]:
+        try:
+            _control("ui.focus", {}, timeout=10)
+            return True
+        except Exception:
+            pass
+    import secrets
+    _live.update(port=_free_port(), token=secrets.token_hex(32))
+    env = dict(os.environ, FILMCRAFT_CONTROL_TOKEN=_live["token"])
+    _live["proc"] = subprocess.Popen([e, "--control", str(_live["port"]), "--no-recover", "--empty"],
+                                     cwd=os.path.dirname(e), env=env, close_fds=True,
+                                     creationflags=0x00000200 if sys.platform == "win32" else 0)
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if _live["proc"].poll() is not None:
+            raise RuntimeError("FilmCraft Jarvis si è chiuso appena aperto")
+        try:
+            _control("ui.focus", {}, timeout=5)
+            return True
+        except Exception:
+            time.sleep(1.0)
+    raise RuntimeError("FilmCraft Jarvis non risponde")
+
+
+def invoke(command, params=None, timeout=600):
+    """Esegue un comando di FilmCraft (gli stessi del menu, es. jarvis.removeRanges) e ne ritorna il risultato."""
+    return _control("ui.menu.invoke", {"command": command, "params": params or {}}, timeout=timeout)

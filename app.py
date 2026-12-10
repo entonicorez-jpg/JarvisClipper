@@ -591,6 +591,157 @@ def job_edit_export(pid, premiere_xml, mp4, kden=False, fcraft=False):
             pass
 
 
+# ------------------------------------------------------------------ video YouTube completo in una botta
+def _recent(dirs, exts, must=None, days=7):
+    """Il file più recente con queste estensioni (e, se c'è, una di queste parole nel nome)."""
+    best, now = None, time.time()
+    for d in dirs:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            low = n.lower()
+            if not low.endswith(exts) or ".jarvis" in low or low.startswith("pukey live audio"):
+                continue
+            if must and not any(m in low for m in must):
+                continue
+            fp = os.path.join(d, n)
+            try:
+                mt = os.path.getmtime(fp)
+            except OSError:
+                continue
+            if now - mt <= days * 86400 and (best is None or mt > best[0]):
+                best = (mt, fp)
+    return best[1] if best else ""
+
+
+def youtube_defaults(p=None):
+    """Musica, trailer, SPAM KICK e avatar trovati da soli (quello che hai scaricato di recente)."""
+    home = os.path.expanduser("~")
+    dl = [os.path.join(home, "Downloads", "Jarvis Downloader"), os.path.join(home, "Downloads")]
+    if p and p.get("src_path"):
+        dl.insert(0, os.path.dirname(p["src_path"]))
+    c = cfg()
+    music = _recent(dl, (".mp3", ".wav", ".m4a", ".ogg", ".flac"), ["ost", "music", "theme", "soundtrack", "loop", "song"], 2) \
+        or _recent(dl, (".mp3", ".wav", ".ogg", ".flac"), None, 1)
+    trailer = _recent(dl, (".mp4", ".mkv", ".webm", ".mov"), ["trailer", "teaser", "gameplay reveal"], 10)
+    spam = c.get("spam_kick") or next((os.path.join(d, n) for d in dl if os.path.isdir(d) for n in os.listdir(d)
+                                       if n.lower().startswith("spam kick") and n.lower().endswith((".mp4", ".mov", ".webm"))), "")
+    avatar = c.get("yt_avatar") or next((x for x in [os.path.join(home, "Desktop", "Immagini Live", "channels4_profile.jpg")]
+                                         if os.path.exists(x)), "")
+    pdir_ = c.get("fc_projects") or next((x for x in ["D:\\Progetti FilmCraft", os.path.join(home, "Documents", "Progetti FilmCraft")]
+                                          if os.path.isdir(x)), os.path.join(home, "Documents", "Progetti FilmCraft"))
+    return {"music": music, "trailer": trailer, "spam_kick": spam, "avatar": avatar, "projects": pdir_}
+
+
+def job_youtube(pid, opts):
+    from core import youtube_auto
+    p = load(pid)
+    src, info = p["src_path"], p["info"]
+    rs, re_ = p.get("range") or [0, info["dur"]]
+    c = cfg()
+    d = youtube_defaults(p)
+    for k in ("music", "trailer", "spam_kick", "avatar"):
+        if opts.get(k) is None or opts.get(k) == "auto":
+            opts[k] = d[k]
+    if not filmcraft.exe():
+        raise RuntimeError("Prima installa FilmCraft Jarvis (Taglia e aggiungi zoom › Esporta per FilmCraft)")
+    base = re.sub(r'[\\/:*?"<>|]+', "", p.get("name", "video")).strip()[:60] or "video"
+    stamp = time.strftime("%H%M%S")
+    out = os.path.join(p["out_dir"], f"YouTube_{stamp}")
+    os.makedirs(d["projects"], exist_ok=True)
+    save_path = os.path.join(d["projects"], f"{base[:50]} - Jarvis {time.strftime('%d-%m %H.%M')}.fcproj")
+    t0 = time.time()
+    set_job(pid, progress=0.02, msg="Leggo cosa dici (con la scheda video se c'è)…",
+            log=f"Musica: {os.path.basename(opts['music']) or '—'} · Trailer: {os.path.basename(opts['trailer']) or '—'} · SPAM KICK: {'sì' if opts['spam_kick'] else 'no'}")
+    words = range_words(p, rs, re_, {"model": opts.get("model") or c.get("model", "small"), "lang": "it"},
+                        lambda f, m: set_job(pid, progress=0.02 + 0.4 * f, msg=m), lambda m: set_job(pid, log=m), lambda: stopped(pid))
+    if stopped(pid):
+        raise RuntimeError("Annullato")
+    set_job(pid, log=f"Trascrizione pronta in {time.time() - t0:.0f} s ({len(words)} parole)")
+    rep, steps = youtube_auto.make(
+        src, info, words, rs, re_, p.get("edit_cam"),
+        {"music": opts["music"], "trailer": opts["trailer"], "spam_kick": opts["spam_kick"], "avatar": opts["avatar"],
+         "percent": opts.get("percent"), "save_path": save_path, "item": 0},
+        out, log=lambda m: set_job(pid, log=m), progress=lambda f, m: set_job(pid, progress=0.42 + 0.2 * f, msg=m),
+        gemini_key=(c.get("gemini_key") or "").strip(), gemini_model=c.get("gemini_model") or "")
+    if stopped(pid):
+        raise RuntimeError("Annullato")
+    set_job(pid, progress=0.64, msg="Apro FilmCraft Jarvis…")
+    filmcraft.ensure_control()
+    r = filmcraft.invoke("file.import", {"paths": [src]}, timeout=600) or {}
+    items = r.get("items") or []
+    if not items:
+        raise RuntimeError("FilmCraft non è riuscito a importare il video")
+    item = items[0]
+    r2 = filmcraft.invoke("file.newSequenceFromClip", {"items": [item]})
+    if isinstance(r2, dict):
+        seq = r2.get("sequence") or r2.get("item") or (r2.get("sequences") or r2.get("items") or [None])[0]
+    else:
+        seq = r2 if isinstance(r2, int) else None
+    if seq:
+        try:
+            filmcraft.invoke("sequence.open", {"item": seq})
+        except Exception:
+            pass
+    n = len(steps)
+    for k, st in enumerate(steps):
+        if stopped(pid):
+            raise RuntimeError("Annullato")
+        prm = st["params"]
+        if st["id"] == "transcript.set":
+            prm["item"] = item
+        set_job(pid, progress=0.66 + 0.33 * k / n, msg=f"Monto in FilmCraft… {k + 1}/{n}")
+        try:
+            filmcraft.invoke(st["id"], prm)
+        except Exception as e:
+            if st["id"] in ("jarvis.removeRanges", "clip.insertFrameHoldSegment"):
+                raise RuntimeError(f"FilmCraft: {st['id']} non riuscito ({e})")
+            set_job(pid, log=f"FilmCraft: {st['id']} non riuscito ({str(e)[:140]})")
+    try:
+        filmcraft._control("ui.focus", {})
+    except Exception:
+        pass
+    rep.update(progetto=save_path, cartella=out, minuti=round((time.time() - t0) / 60, 1))
+    update(pid, last_youtube=rep)
+    set_job(pid, log=f"Fatto in {rep['minuti']} min: {media.tc(rep['durata'])}, {rep['zoom']} zoom, {rep['spam']} spam tagliati")
+    set_job(pid, msg=f"✅ Montato in FilmCraft ({media.tc(rep['durata'])}) · salvato in {os.path.basename(save_path)}")
+
+
+@app.route("/api/project/<pid>/youtube", methods=["GET", "POST"])
+def api_youtube(pid):
+    p = load(pid)
+    if request.method == "GET":
+        return jsonify(youtube_defaults(p))
+    opts = request.json or {}
+    return jsonify({"ok": start_job(pid, "youtube", lambda: job_youtube(pid, opts))})
+
+
+@app.route("/api/pick_media")
+def api_pick_media():
+    kind = request.args.get("kind", "video")
+    pats = {"audio": ("Audio (*.mp3;*.wav;*.m4a;*.ogg;*.flac)", "*.mp3 *.wav *.m4a *.ogg *.flac"),
+            "image": ("Immagini (*.jpg;*.jpeg;*.png;*.webp)", "*.jpg *.jpeg *.png *.webp")}.get(
+        kind, ("Video (*.mp4;*.mkv;*.mov;*.webm)", "*.mp4 *.mkv *.mov *.webm"))
+    if WINDOW is not None:
+        try:
+            import webview
+            r = WINDOW.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False, file_types=(pats[0], "Tutti i file (*.*)"))
+            return jsonify({"path": (r[0] if r else "") or ""})
+        except Exception as e:
+            return jsonify({"path": "", "error": str(e)})
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk(); root.withdraw(); root.attributes("-topmost", True)
+        f = filedialog.askopenfilename(filetypes=[(kind, pats[1]), ("Tutti", "*.*")])
+        root.destroy()
+        return jsonify({"path": f or ""})
+    except Exception as e:
+        return jsonify({"path": "", "error": str(e)})
+
+
 # ------------------------------------------------------------------ montaggio a parole (Gemini)
 def range_words(p, rs, re_, opts, progress, log, stop):
     """Le parole di [rs, re_]: dalla trascrizione salvata accanto al video, se no la fa adesso."""

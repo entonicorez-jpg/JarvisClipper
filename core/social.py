@@ -230,7 +230,8 @@ def run(job_path, out):
     kind = job.get("preset", "yt_sub")
     dur = float(job.get("seconds", 4.5 if kind != "yt_watch" else 5.0))
     maker = {"yt_sub": make_yt_sub, "ig_follow": make_ig, "yt_watch": make_watch}[kind]
-    card, btn, watch = maker(job, W)
+    # "scale": rimpicciolisce il pannellino (es. 0.6 per i video orizzontali)
+    card, btn, watch = maker(job, max(200, int(W * float(job.get("scale", 1.0)))))
     sh = shadow(card, int(18 * W / 1080), 120, (0, int(10 * W / 1080)))
     cx = (W - card.width) // 2
     cy = int(float(job.get("y", 0.78)) * H - card.height / 2)

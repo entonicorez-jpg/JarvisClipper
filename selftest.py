@@ -61,6 +61,24 @@ def run(out_path):
     for mod in ("yt_dlp", "curl_cffi", "cv2", "webview", "faster_whisper", "ctranslate2", "flask"):
         step("import " + mod, lambda m=mod: __import__(m) and None)
     step("flask route", lambda: jarvis.app.test_client().get("/api/config").status_code)
+    from core import youtube_auto as YA
+
+    def yt_test():
+        txt = ("allora ci sono in questo gioco sei in in questo gioco devi lottare per la tua vita perché devi giocare a una "
+               "roulette russa con una demone e lei ti offre tre bicchieri e uno è avvelenato oggi si chiama pukey goddess shot "
+               "mi raccomando ci vediamo in live alle 17 ciao iscrivetevi unitevi su kick vai tap tap condivisioni a manetta "
+               "ragazzi mi raccomando quale facciamo quale facciamo uno due o tre").split()
+        ws, t = [], 1.0
+        for k, x in enumerate(txt):
+            ws.append({"w": x, "s": t, "e": t + 0.25}); t += 0.3 + (3.0 if k in (3, 60) else 0)
+        pl = YA.plan(ws, 0, t + 30, None, 0, {"x": 1400, "y": 300, "w": 480, "h": 380}, {"w": 1920, "h": 1080, "dur": t + 30}, log=lambda m: None)
+        assert pl["intro"] and pl["sub_t"], "intro non trovata"
+        assert pl["spam"], "spam non trovato"
+        steps, M, ins = YA.build_steps(vid, {"w": 1920, "h": 1080, "dur": t + 30}, pl, {"cold": 2.0, "cam_fp": (1.0, 0.43)})
+        assert steps[0]["id"] == "jarvis.removeRanges"
+        return f"{len(steps)} comandi, intro {pl['intro']['s']:.1f}-{pl['intro']['e']:.1f}"
+    step("video YouTube in una botta (piano)", yt_test)
+    step("social iscriviti orizzontale", lambda: os.path.getsize(YA.social_webm("yt_sub", os.path.join(d, "s.webm"), 2.0, 0.15, 0.62)))
     lines.append("RISULTATO: " + ("TUTTO OK" if ok else "CI SONO ERRORI"))
     open(out_path, "w", encoding="utf-8").write("\n".join(lines))
     return ok
