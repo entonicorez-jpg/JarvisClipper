@@ -215,6 +215,7 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
   </div>
   <div class="sp"></div>
   <button id="homeBtn" class="hidden" onclick="goHome()">← Nuovo VOD</button>
+  <button onclick="ytuOpen()" id="ytuBtn">📤 YouTube</button>
   <button onclick="openCfg()">⚙ Impostazioni</button>
 </header>
 
@@ -486,6 +487,32 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
     <button onclick="closeCfg()">Annulla</button><button class="pri" onclick="saveCfg()">Salva</button></div>
 </div></div>
 
+<div class="modal" id="ytu"><div class="box">
+  <h3 style="margin:0 0 6px">📤 Carica su YouTube</h3>
+  <div style="color:var(--mut);font-size:13px">Carica un video direttamente sul tuo canale, senza aprire YouTube Studio. Se il file è ancora in esportazione, aspetta che FilmCraft finisca e poi parte da solo.</div>
+  <div id="ytuConn" style="border-top:1px solid var(--line);margin-top:10px;padding-top:10px">
+    <b>Collegamento</b> <span id="ytuStatus" class="hint"></span>
+    <div id="ytuSetup">
+      <label>ID client (progetto Google Cloud, "App desktop") <input id="ytuCid" placeholder="…apps.googleusercontent.com"></label>
+      <label>Secret del client <input id="ytuSec" type="password" placeholder="GOCSPX-…"></label>
+      <button class="sm" onclick="ytuConnect()">Collega YouTube</button>
+      <div id="ytuLink" class="hint" style="word-break:break-all;margin-top:6px"></div>
+      <label>Oppure incolla qui il codice o l'indirizzo della pagina dopo il consenso <div class="airow"><input id="ytuCode" placeholder="http://127.0.0.1:8766/?code=…"><button class="sm" onclick="ytuCode()">OK</button></div></label>
+    </div>
+  </div>
+  <div style="border-top:1px solid var(--line);margin-top:10px;padding-top:10px">
+    <label>Video <div class="airow"><input id="ytuPath" placeholder="C:\\VIDEO EDITATI\\…mp4"><button class="sm" onclick="ytuPick()">Scegli</button></div></label>
+    <label>Titolo <input id="ytuTitle" maxlength="100"></label>
+    <label>Descrizione <textarea id="ytuDesc" rows="6" style="width:100%"></textarea></label>
+    <label>Tag (separati da virgola) <input id="ytuTags"></label>
+    <label>Visibilità <select id="ytuPriv"><option value="private">Privato</option><option value="unlisted">Non in elenco</option><option value="public">Pubblico</option></select></label>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="ytuWait" checked style="width:auto"> Aspetta che finisca l'esportazione</label>
+    <div class="bar"><i id="ytuBar"></i></div>
+    <div id="ytuMsg" class="hint" style="margin-top:6px"></div>
+  </div>
+  <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">
+    <button onclick="ytuStop()">Ferma</button><button onclick="$('#ytu').classList.remove('on')">Chiudi</button><button class="pri" id="ytuGo" onclick="ytuStart()">📤 Carica</button></div>
+</div></div>
 <div class="modal" id="fxm"><div class="box">
   <div class="fxhead"><b>🎬 Monta lo short</b><span class="hint" id="fxName"></span><span class="sp"></span><span class="hint" id="fxMsg"></span><button onclick="fxClose()">Fatto ✓</button></div>
   <div class="fxgrid">
@@ -981,6 +1008,22 @@ async function camSave(){await api(`/api/project/${PID}/editcam`,{cam:$('#eNoCam
 $('#eNoCam').addEventListener('change',()=>{camDraw();camSave()});
 async function autoCamEdit(){const r=await api(`/api/project/${PID}/autocam`,{split:0.4});
   if(r.cam){CE.cam=r.cam;$('#eNoCam').checked=false;camDraw();camSave()}else alert('Non ho trovato la faccia: disegna il riquadro a mano.')}
+/* ---------- caricamento su YouTube ---------- */
+let YTU_T=null;
+async function ytuOpen(){$('#ytu').classList.add('on');await ytuRefresh();if(!YTU_T)YTU_T=setInterval(()=>{if($('#ytu').classList.contains('on')||((window.YTUS||{}).state||{}).running)ytuRefresh()},2000)}
+async function ytuRefresh(){const r=await api('/api/ytup');window.YTUS=r;const s=r.state||{};
+  $('#ytuStatus').textContent=r.connected?('✓ collegato'+(r.channel?' a '+r.channel:'')):'non collegato';
+  $('#ytuSetup').style.display=r.connected?'none':'block';if(r.client_id&&!$('#ytuCid').value)$('#ytuCid').value=r.client_id;
+  $('#ytuBar').style.width=Math.round((s.progress||0)*100)+'%';$('#ytuGo').disabled=!!s.running;
+  $('#ytuMsg').innerHTML=s.error?('⚠ '+esc(s.error)):(s.video_id?('✅ Caricato! <a href="'+s.url+'" target="_blank">Apri in YouTube Studio</a>'):esc(s.msg||''));
+  $('#ytuBtn').textContent=s.running?('📤 '+Math.round((s.progress||0)*100)+'%'):'📤 YouTube'}
+async function ytuConnect(){const r=await api('/api/ytup/connect',{client_id:$('#ytuCid').value.trim(),client_secret:$('#ytuSec').value.trim()});
+  if(r.error){alert(r.error);return}$('#ytuLink').innerHTML='Apri e autorizza: <a href="'+r.url+'" target="_blank">'+esc(r.url)+'</a>';try{window.open(r.url,'_blank')}catch(e){}}
+async function ytuCode(){const r=await api('/api/ytup/code',{code:$('#ytuCode').value.trim()});if(r.error)alert(r.error);ytuRefresh()}
+async function ytuPick(){const r=await api('/api/pick_media?kind=video');if(r.path)$('#ytuPath').value=r.path}
+async function ytuStart(){const r=await api('/api/ytup/upload',{path:$('#ytuPath').value.trim(),title:$('#ytuTitle').value,description:$('#ytuDesc').value,
+  tags:$('#ytuTags').value,privacy:$('#ytuPriv').value,wait:$('#ytuWait').checked});if(r.error)alert(r.error);ytuRefresh()}
+async function ytuStop(){await api('/api/ytup/stop',{});ytuRefresh()}
 /* ---------- video YouTube completo in una botta ---------- */
 let YTD=null;
 async function ytGo(){await goStatus('edit_setup');await ytLoad();const p=$('#ytPanel');p.scrollIntoView({behavior:'smooth',block:'center'});p.style.boxShadow='0 0 0 3px #a070ff88';setTimeout(()=>p.style.boxShadow='',1800)}

@@ -20,7 +20,8 @@ os.makedirs(USER_DIR, exist_ok=True)
 
 DEFAULT_CFG = {"api_key": "", "ai_model": "claude-sonnet-5-5", "gemini_key": "", "gemini_model": "", "ai_video": False,
                "ai_prompts": [], "impara": True, "model": "small", "max_clips": 15,
-               "split": 0.4, "min_len": 15, "max_len": 59, "pre": 14, "post": 8, "lang": "it"}
+               "split": 0.4, "min_len": 15, "max_len": 59, "pre": 14, "post": 8, "lang": "it",
+               "yt_client_id": "", "yt_client_secret": "", "yt_refresh": "", "yt_channel": ""}
 
 app = Flask(__name__, static_folder=os.path.join(BASE, "static"))
 LOCK = threading.RLock()
@@ -1023,7 +1024,98 @@ def api_config():
         json.dump(c, open(CFG_PATH, "w", encoding="utf-8"), indent=1)
     c = cfg(); c["api_key_set"] = bool(c.get("api_key")); c["api_key"] = ""
     c["gemini_key_set"] = bool(c.get("gemini_key")); c["gemini_key"] = ""
+    c["yt_connected"] = bool(c.get("yt_refresh")); c["yt_refresh"] = ""; c["yt_client_secret"] = ""
     return jsonify(c)
+
+
+# ------------------------------------------------------------------ caricamento su YouTube
+def _save_cfg(**kv):
+    c = cfg(); c.update(kv)
+    json.dump(c, open(CFG_PATH, "w", encoding="utf-8"), indent=1)
+
+
+def _yt_save_code(code):
+    from core import ytupload
+    c = cfg()
+    d = ytupload.exchange(c["yt_client_id"], c["yt_client_secret"], code)
+    _save_cfg(yt_refresh=d["refresh_token"])
+    try:
+        ch = ytupload.channel(cfg())
+        _save_cfg(yt_channel=ch.get("title", ""))
+    except Exception:
+        pass
+
+
+@app.route("/api/ytup", methods=["GET"])
+def api_ytup():
+    from core import ytupload
+    c = cfg()
+    return jsonify({"connected": bool(c.get("yt_refresh")), "channel": c.get("yt_channel", ""),
+                    "client_id": c.get("yt_client_id", ""), "state": ytupload.STATE})
+
+
+@app.route("/api/ytup/connect", methods=["POST"])
+def api_ytup_connect():
+    from core import ytupload
+    b = request.json or {}
+    kv = {}
+    if b.get("client_id"):
+        kv["yt_client_id"] = b["client_id"].strip()
+    if b.get("client_secret"):
+        kv["yt_client_secret"] = b["client_secret"].strip()
+    if kv:
+        _save_cfg(**kv)
+    c = cfg()
+    if not c.get("yt_client_id") or not c.get("yt_client_secret"):
+        return jsonify({"error": "Servono ID client e secret del progetto Google"}), 400
+    ytupload.listen(_yt_save_code)
+    return jsonify({"url": ytupload.auth_url(c["yt_client_id"])})
+
+
+@app.route("/api/ytup/code", methods=["POST"])
+def api_ytup_code():
+    try:
+        _yt_save_code((request.json or {}).get("code", ""))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+    c = cfg()
+    return jsonify({"connected": True, "channel": c.get("yt_channel", "")})
+
+
+YT_STOP = {"stop": False}
+
+
+@app.route("/api/ytup/upload", methods=["POST"])
+def api_ytup_upload():
+    from core import ytupload
+    b = request.json or {}
+    c = cfg()
+    if not c.get("yt_refresh"):
+        return jsonify({"error": "Prima collega YouTube"}), 400
+    if ytupload.STATE["running"]:
+        return jsonify({"error": "C'è già un caricamento in corso"}), 400
+    tags = b.get("tags") or []
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(",") if t.strip()]
+    meta = {"title": b.get("title", ""), "description": b.get("description", ""), "tags": tags,
+            "privacy": b.get("privacy", "private"), "category": b.get("category", "20"), "publishAt": b.get("publishAt")}
+    YT_STOP["stop"] = False
+    threading.Thread(target=lambda: _yt_run(c, b.get("path", ""), meta, bool(b.get("wait", True))), daemon=True).start()
+    return jsonify({"ok": True})
+
+
+def _yt_run(c, path, meta, wait):
+    from core import ytupload
+    try:
+        ytupload.upload(c, path, meta, wait=wait, stop=lambda: YT_STOP["stop"])
+    except Exception:
+        pass
+
+
+@app.route("/api/ytup/stop", methods=["POST"])
+def api_ytup_stop():
+    YT_STOP["stop"] = True
+    return jsonify({"ok": True})
 
 
 @app.route("/api/gpu", methods=["GET", "POST"])

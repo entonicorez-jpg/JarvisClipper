@@ -78,6 +78,9 @@ def run(out_path):
         assert steps[0]["id"] == "jarvis.removeRanges"
         return f"{len(steps)} comandi, intro {pl['intro']['s']:.1f}-{pl['intro']['e']:.1f}"
     step("video YouTube in una botta (piano)", yt_test)
+    from core import ytupload
+    step("caricamento YouTube (modulo)", lambda: ytupload.auth_url("x").startswith("https://accounts.google.com"))
+    step("caricamento YouTube (rotta)", lambda: jarvis.app.test_client().get("/api/ytup").status_code)
     step("social iscriviti orizzontale", lambda: os.path.getsize(YA.social_webm("yt_sub", os.path.join(d, "s.webm"), 2.0, 0.15, 0.62)))
     lines.append("RISULTATO: " + ("TUTTO OK" if ok else "CI SONO ERRORI"))
     open(out_path, "w", encoding="utf-8").write("\n".join(lines))
