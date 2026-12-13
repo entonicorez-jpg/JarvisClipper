@@ -1,4 +1,4 @@
-"""Jarvis Clipper - trova le clip virali di un VOD Kick o di una registrazione.
+"""Jarvis Clipper - trova le clip virali di un VOD Kick o Twitch o di una registrazione.
 Avvio: python app.py  (si apre il browser su http://127.0.0.1:7865)
 """
 import json, os, re, sys, threading, time, traceback, webbrowser
@@ -264,7 +264,9 @@ def ytdl(pid, url, tmpl):
 def download(pid, url):
     out = os.path.join(USER_DIR, "VOD")
     os.makedirs(out, exist_ok=True)
-    url = url.split("?")[0] if "kick.com" in url else url
+    url = url.split("?")[0] if ("kick.com" in url or "twitch.tv" in url) else url
+    if "twitch.tv" in url and not re.search(r"twitch\.tv/(videos/\d+|\w+/clip/|\w+/v/\d+)|clips\.twitch\.tv/", url, re.I):
+        raise RuntimeError("Questo link di Twitch non è un VOD: apri il video passato del canale (twitch.tv/videos/…) e copia quel link")
     # 1) yt-dlp sul link originale (se il VOD è già scaricato lo riusa subito)
     try:
         return ytdl(pid, url, os.path.join(out, "%(uploader)s - %(title).70s [%(id).12s].%(ext)s"))
@@ -1177,9 +1179,9 @@ def api_pick_file():
 def api_new():
     source = (request.json or {}).get("source", "").strip()
     if not source:
-        return jsonify({"error": "Incolla un link Kick o scegli un file"}), 400
+        return jsonify({"error": "Incolla un link Kick o Twitch o scegli un file"}), 400
     pid = time.strftime("%Y%m%d_%H%M%S")
-    name = os.path.splitext(os.path.basename(source.strip('"')))[0] if not source.startswith("http") else "VOD Kick"
+    name = os.path.splitext(os.path.basename(source.strip('"')))[0] if not source.startswith("http") else ("VOD Twitch" if "twitch.tv" in source.lower() else "VOD Kick")
     save({"id": pid, "source": source, "name": name, "status": "prepare", "clips": [], "job": {}})
     start_job(pid, "prepare", lambda: job_prepare(pid, source))
     return jsonify({"id": pid})

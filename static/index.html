@@ -229,9 +229,9 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
   <section id="home">
     <div class="hero">
       <h1>Trova le clip che <span>esplodono</span>.</h1>
-      <p>Incolla il link di un VOD di Kick o scegli una registrazione dal PC.</p>
+      <p>Incolla il link di un VOD di Kick o di Twitch, oppure scegli una registrazione dal PC.</p>
       <div class="srcbox">
-        <input id="src" type="text" placeholder="https://kick.com/mrjakelive/videos/…  oppure  C:\Video\live.mp4">
+        <input id="src" type="text" placeholder="https://kick.com/…/videos/…  ·  https://www.twitch.tv/videos/…  oppure  C:\Video\live.mp4">
         <button onclick="pickFile()">📁 Scegli file</button>
         <button class="pri" id="goBtn" onclick="newProject()">Vai →</button>
       </div>
@@ -575,7 +575,7 @@ async function loadRecent(){
 }
 async function pickFile(){const r=await api('/api/pick_file');if(r.path)$('#src').value=r.path}
 async function newProject(){
-  const s=$('#src').value.trim(); if(!s) return alert('Incolla un link di Kick o scegli un file');
+  const s=$('#src').value.trim(); if(!s) return alert('Incolla un link di Kick o di Twitch, oppure scegli un file');
   const b=$('#goBtn');b.disabled=true;b.textContent='⏳';
   try{const r=await api('/api/project/new',{source:s}); if(r.error) return alert(r.error); openProject(r.id);}
   catch(e){alert('Jarvis non risponde: riavvia l\'app')}
