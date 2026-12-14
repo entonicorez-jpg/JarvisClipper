@@ -1261,7 +1261,10 @@ def clean_fx(fx, c):
         try:
             s0, e0 = float(z["s"]), float(z["e"])
             if e0 - s0 >= 0.3:
-                zs.append({"s": round(s0, 2), "e": round(e0, 2), "z": max(1.02, min(2.5, float(z.get("z", 1.3))))})
+                q = {"s": round(s0, 2), "e": round(e0, 2), "z": max(1.02, min(2.5, float(z.get("z", 1.3))))}
+                if isinstance(z.get("out"), (int, float)):  # dezoom: secondi del ritorno al 100% alla fine
+                    q["out"] = round(max(0.1, min(e0 - s0 - 0.2, float(z["out"]))), 2)
+                zs.append(q)
         except Exception:
             pass
     zs.sort(key=lambda z: z["s"])
@@ -1281,7 +1284,31 @@ def clean_fx(fx, c):
             tt[k] = float(t[k])
     if isinstance(t.get("upper"), bool):
         tt["upper"] = t["upper"]
-    return {"zooms": zs, "caps": bool(fx.get("caps")), "title": tt}
+    # tagli dentro la clip (pezzi da saltare)
+    cuts = []
+    for k in fx.get("cuts") or []:
+        try:
+            s0, e0 = max(c["start"], float(k["s"])), min(c["end"], float(k["e"]))
+            if e0 - s0 >= 0.1:
+                cuts.append({"s": round(s0, 2), "e": round(e0, 2)})
+        except Exception:
+            pass
+    cuts.sort(key=lambda k: k["s"])
+    # sottotitoli di questa clip: posizione, grandezza e stile (se non c'è, vale quello di tutte le clip)
+    cap = {}
+    cp = fx.get("cap") or {}
+    if isinstance(cp.get("y"), (int, float)):
+        cap["y"] = max(0.08, min(0.95, float(cp["y"])))
+    if isinstance(cp.get("size"), (int, float)):
+        cap["size"] = max(40, min(200, float(cp["size"])))
+    if isinstance(cp.get("style"), str) and cp["style"]:
+        cap["style"] = cp["style"][:20]
+    out = {"zooms": zs, "caps": bool(fx.get("caps")), "title": tt}
+    if cuts:
+        out["cuts"] = cuts
+    if cap:
+        out["cap"] = cap
+    return out
 
 
 @app.route("/api/project/<pid>/titlestyle", methods=["POST"])
@@ -1325,6 +1352,127 @@ def api_shortfx():
                     "title_anims": [{"id": a, "name": n} for a, n in shortfx.TITLE_ANIMS],
                     "title_styles": [{"id": a, "name": n} for a, n in shortfx.TITLE_STYLES],
                     "font_ok": bool(shortfx.font_path(st.get("font") or "Provicali"))})
+
+
+# ------------------------------------------------------------------ stili di montaggio salvati ("Monta come MrJake")
+PRESETS_DIR = os.path.join(USER_DIR, "Stili di montaggio")
+BUILTIN_PRESETS = {
+    "reaction": {
+        "name": "🎭 Reaction", "kind": "reaction",
+        "short_fx": {"zoom_on": True, "zoom": 1.35, "zoom_len": 3.0, "zoom_out": 0.3, "caps_on": True, "style": "parola",
+                     "anim": "pop", "cap_y": 0.74, "cap_size": 100, "censor": True, "title_on": True, "title_len": 4.0,
+                     "title_anim": "pop", "title_style": "classico"},
+        "filmcraft": {
+            "zoom": {"scala_cam_riquadro": 2.0, "scala_cam_piena": 1.15, "entrata_s": 0.12, "dezoom_s": 0.18,
+                     "drift": 0.03, "otturatore": 360, "traccia": "V2",
+                     "quando": "solo quando parlo con la chat a video fermo, mai mentre il video va",
+                     "forma": "un ZOOM viola per tutto il pezzo parlato + DEZOOM arancione corto appena smetto"},
+            "tagli": {"pausa_max_s": 0.2, "silenzio_db": -38, "margine_s": 0.06, "zitto_durante_video_s": 2.5,
+                      "togli": ["countdown e preparazione stream", "frasi ripetute", "tap tap / follow / like dentro la reaction"]},
+            "sottotitoli": {"dove": "solo nell'intro", "stile": "parola", "colore": "bianco", "y": 0.88, "censura": True},
+            "intro": {"musica_db": -21, "swoosh_db": -14, "transizioni": "Jarvis Composer", "broll": "momenti dell'episodio"},
+            "social": {"iscriviti": "su 'iscriviti al canale'", "scheda_iscritti": "niente zoom e niente sottotitoli sopra",
+                       "spam_kick": "alla fine"},
+        },
+    },
+    "gioco": {
+        "name": "🎮 Gioco", "kind": "gioco",
+        "short_fx": {"zoom_on": True, "zoom": 1.25, "zoom_len": 2.4, "zoom_out": 0.35, "caps_on": True, "style": "jarvis",
+                     "anim": "pop", "cap_y": 0.66, "cap_size": 100, "censor": True, "title_on": True, "title_len": 4.0,
+                     "title_anim": "pop", "title_style": "classico"},
+        "filmcraft": {
+            "zoom": {"scala_cam_riquadro": 1.6, "scala_cam_piena": 1.15, "entrata_s": 0.16, "dezoom_s": 0.35,
+                     "drift": 0.03, "otturatore": 360, "traccia": "V2",
+                     "quando": "sulle reazioni forti (urla, risate, morti, colpi di scena)",
+                     "forma": "ZOOM veloce + DEZOOM corto"},
+            "tagli": {"pausa_max_s": 0.35, "silenzio_db": -40, "margine_s": 0.1,
+                      "togli": ["menu, caricamenti e tratti morti senza voce", "tratti ripetitivi (grind, camminate lunghe)"],
+                      "regola": "taglia per contenuto, non solo per volume"},
+            "sottotitoli": {"dove": "tutto il video", "stile": "jarvis", "y": 0.66, "censura": True,
+                            "font_short_vexmon": "Provicali"},
+            "social": {"spam_kick": "alla fine"},
+        },
+    },
+}
+
+
+def presets_all():
+    c = cfg()
+    out = {k: dict(v, builtin=True) for k, v in BUILTIN_PRESETS.items()}
+    for k, v in (c.get("edit_presets") or {}).items():
+        out[k] = dict(out.get(k, {}), **v)
+        out[k]["builtin"] = k in BUILTIN_PRESETS
+    return out
+
+
+def preset_file(pid_, pr):
+    """Lo stile anche come file JSON in Video/JarvisClipper/Stili di montaggio: lo legge Jarvis (Claude)
+    quando monta in FilmCraft, così usa le stesse regole."""
+    try:
+        os.makedirs(PRESETS_DIR, exist_ok=True)
+        fp = os.path.join(PRESETS_DIR, f"{pid_}.json")
+        json.dump({"id": pid_, **{k: v for k, v in pr.items() if k != "builtin"}}, open(fp, "w", encoding="utf-8"),
+                  ensure_ascii=False, indent=1)
+        return fp
+    except Exception:
+        return None
+
+
+@app.route("/api/presets", methods=["GET", "POST"])
+def api_presets():
+    d = request.get_json(silent=True) if request.method == "POST" else None
+    c = cfg()
+    if d:
+        act, pid_ = d.get("action"), re.sub(r"[^\w-]+", "_", str(d.get("id") or "")).strip("_")[:40]
+        user = dict(c.get("edit_presets") or {})
+        if act == "save" and pid_:
+            cur = presets_all().get(pid_, {})
+            pr = dict(user.get(pid_, {}))
+            pr["name"] = str(d.get("name") or cur.get("name") or pid_)[:40]
+            pr["kind"] = str(d.get("kind") or cur.get("kind") or "altro")[:20]
+            pr["short_fx"] = {k: v for k, v in shortfx.settings(c).items() if k in shortfx.DEFAULTS}
+            if isinstance(d.get("filmcraft"), dict):
+                pr["filmcraft"] = d["filmcraft"]
+            elif "filmcraft" not in pr and cur.get("filmcraft"):
+                pr["filmcraft"] = cur["filmcraft"]
+            user[pid_] = pr
+            c["edit_presets"] = user
+        elif act == "delete" and pid_ in user:
+            user.pop(pid_)
+            c["edit_presets"] = user
+        elif act == "apply" and pid_:
+            pr = presets_all().get(pid_)
+            if not pr:
+                return jsonify({"error": "Stile non trovato"}), 404
+            cur = dict(c.get("short_fx") or {})
+            cur.update({k: v for k, v in (pr.get("short_fx") or {}).items() if k in shortfx.DEFAULTS})
+            c["short_fx"] = cur
+            c["edit_preset"] = pid_
+            json.dump(c, open(CFG_PATH, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            pp = d.get("pid")
+            if pp and d.get("clips"):
+                # rifà zoom/sottotitoli delle clip del progetto con lo stile nuovo (titoli e tagli restano)
+                st = shortfx.settings(cfg())
+                with LOCK:
+                    p = load(pp)
+                    half = load_half(pp)
+                    for cl in p.get("clips", []):
+                        fx = cl.get("fx") or shortfx.default_fx(cl, half, st)
+                        fx["zooms"] = shortfx.auto_zooms(cl, half, st) if st["zoom_on"] else []
+                        fx["caps"] = bool(st["caps_on"])
+                        fx.pop("cap", None)
+                        cl["fx"] = fx
+                    save(p)
+                queue_previews(pp, [x["id"] for x in p.get("clips", [])])
+            elif pp:
+                queue_previews(pp, [x["id"] for x in load(pp).get("clips", [])])
+        json.dump(c, open(CFG_PATH, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    allp = presets_all()
+    for k, v in allp.items():
+        preset_file(k, v)
+    return jsonify({"presets": [{"id": k, "name": v.get("name", k), "kind": v.get("kind"), "builtin": v.get("builtin", False),
+                                 "short_fx": v.get("short_fx", {}), "filmcraft": v.get("filmcraft", {})} for k, v in allp.items()],
+                    "current": cfg().get("edit_preset"), "folder": PRESETS_DIR})
 
 
 @app.route("/api/project/<pid>/export", methods=["POST"])

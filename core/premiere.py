@@ -94,6 +94,9 @@ def short_layers(Ly, d, F, rate, flavor, cid):
             tin = max(2, min(F(0.16), ln // 4))
             hold = min(F(0.35), ln // 4)
             keys = _tkf(0, 100) + _tkf(tin, big) + _tkf(tin + hold, big, True) + _tkf(ln, 100)
+            if z.get("out") is not None:
+                o = max(2, min(ln - tin - 1, F(float(z["out"]))))
+                keys = _tkf(0, 100) + _tkf(tin, big) + _tkf(ln - o, big * 1.03, True) + _tkf(ln, 100)
             out.append(f'<generatoritem id="zm{cid}_{i}"><name>ZOOM JARVIS</name><enabled>TRUE</enabled><duration>{ln + 1}</duration>{rate}'
                        f"<start>{a}</start><end>{b}</end><in>0</in><out>{ln}</out><effect><name>Livello di regolazione</name>"
                        "<effectid>filmcraft:jarvis.adjustment</effectid><effectcategory>Matte</effectcategory><effecttype>generator</effecttype>"
@@ -189,11 +192,28 @@ def build_xml(clips, src, info, layout, rendered, out_xml, folder="Jarvis Clippe
     for c in clips:
         a, b = F(c["start"]), F(c["end"])
         d = b - a
+        off0 = 0.0
         csrc, cfid, cname, cframes = src, "src", src_name, src_frames
         if light and c["id"] in light:
             lp, off, ldur = light[c["id"]]
             csrc, cfid, cname, cframes = lp, f"lt{c['id']}", os.path.basename(lp), F(ldur)
             a = F(c["start"] - off); b = a + d
+            off0 = off
+        # tagli dentro la clip: la clip diventa più pezzi uno dopo l'altro
+        segs = [(0, d, a, b)]
+        cuts = ((layers or {}).get(c["id"]) or {}).get("cuts") or []
+        if not cuts:
+            from .shortfx import cut_list
+            cuts = [[s0 - c["start"], e0 - c["start"]] for s0, e0 in cut_list(c.get("fx"), c["start"], c["end"])]
+        if cuts:
+            segs, pos, cur = [], 0, 0.0
+            for cs, ce in cuts + [[c["end"] - c["start"], c["end"] - c["start"]]]:
+                if cs - cur > 0.03:
+                    i0, i1 = a + F(cur), a + F(cs)
+                    if i1 > i0:
+                        segs.append((pos, pos + (i1 - i0), i0, i1)); pos += i1 - i0
+                cur = max(cur, ce)
+            d = pos
         nm = f"Clip {c['id']:02d} - {c['score']} - {c.get('title', '')}"[:80]
         x.append(f"<sequence><name>{escape(nm)}</name>{rate}<duration>{d}</duration>"
                  f"<timecode>{rate}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>"
@@ -202,9 +222,11 @@ def build_xml(clips, src, info, layout, rendered, out_xml, folder="Jarvis Clippe
                  "</samplecharacteristics></format>")
 
         def vclip(cid, label, filt):
-            return (f'<track><clipitem id="{cid}"><name>{escape(label)}</name><enabled>TRUE</enabled>'
-                    f"<duration>{cframes}</duration>{rate}<start>0</start><end>{d}</end><in>{a}</in><out>{b}</out>"
-                    + file_el(cfid, csrc, cname, cframes, sw, sh) + filt + "</clipitem></track>")
+            return ("<track>" + "".join(
+                f'<clipitem id="{cid}{"" if k == 0 else "_" + str(k)}"><name>{escape(label)}</name><enabled>TRUE</enabled>'
+                f"<duration>{cframes}</duration>{rate}<start>{t0}</start><end>{t1}</end><in>{i0}</in><out>{i1}</out>"
+                + file_el(cfid, csrc, cname, cframes, sw, sh) + filt + "</clipitem>"
+                for k, (t0, t1, i0, i1) in enumerate(segs)) + "</track>")
         bgmode = cam_h and layout.get("mode") == "bg"
         if bgmode:
             # sfondo: il gioco ingrandito e sfumato dietro la cam (sotto al gioco, che ne copre il resto)
@@ -227,11 +249,11 @@ def build_xml(clips, src, info, layout, rendered, out_xml, folder="Jarvis Clippe
         if info.get("has_audio", True):
             # una sola traccia stereo (non sinistra/destra separate)
             x.append(('<track premiereTrackType="Stereo">' if info.get("ch", 2) >= 2 else "<track>")
-                     + f'<clipitem id="a{c["id"]}"><name>{escape(cname)}</name><enabled>TRUE</enabled>'
-                     f"<duration>{cframes}</duration>{rate}<start>0</start><end>{d}</end><in>{a}</in><out>{b}</out>"
-                     + file_el(cfid, csrc, cname, cframes, sw, sh)
-                     + "<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>"
-                     "</clipitem></track>")
+                     + "".join(f'<clipitem id="a{c["id"]}{"" if k == 0 else "_" + str(k)}"><name>{escape(cname)}</name><enabled>TRUE</enabled>'
+                               f"<duration>{cframes}</duration>{rate}<start>{t0}</start><end>{t1}</end><in>{i0}</in><out>{i1}</out>"
+                               + file_el(cfid, csrc, cname, cframes, sw, sh)
+                               + "<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>"
+                               "</clipitem>" for k, (t0, t1, i0, i1) in enumerate(segs)) + "</track>")
         x.append("</audio></media></sequence>")
     x.append("</children></bin></xmeml>")
     with open(out_xml, "w", encoding="utf-8") as f:

@@ -16,7 +16,7 @@ from . import media, render as vrender
 
 # ------------------------------------------------------------------ impostazioni
 DEFAULTS = {
-    "zoom_on": True, "zoom": 1.3, "zoom_len": 2.4,
+    "zoom_on": True, "zoom": 1.3, "zoom_len": 2.4, "zoom_out": 0.0,
     "title_on": True, "title_size": 82, "title_y": None, "title_upper": False, "title_zoom": False, "title_len": 4.0,
     "title_anim": "pop", "title_style": "classico",
     "caps_on": True, "style": "jarvis", "font": "Provicali", "words": 0, "upper": None, "anim": "pop",
@@ -79,7 +79,10 @@ def auto_zooms(c, half, st):
             break
         if any(abs(t - o["s"]) < L + 1.0 for o in out) or t < a or t > b - 0.6:
             continue
-        out.append({"s": round(t, 2), "e": round(min(b, t + L), 2), "z": round(Z + (0.08 if lv >= 2 else 0), 2)})
+        q = {"s": round(t, 2), "e": round(min(b, t + L), 2), "z": round(Z + (0.08 if lv >= 2 else 0), 2)}
+        if float(st.get("zoom_out") or 0) > 0:
+            q["out"] = round(min(float(st["zoom_out"]), (q["e"] - q["s"]) * 0.6), 2)
+        out.append(q)
     out.sort(key=lambda o: o["s"])
     for i, o in enumerate(out):
         o["id"] = i + 1
@@ -139,6 +142,18 @@ def zoom_at(zooms, t):
         d = e - s
         tin, hold = min(0.16, d * 0.2), min(0.35, d * 0.2)
         u = t - s
+        if z.get("out") is not None:
+            # stile "ZOOM + DEZOOM": entra veloce, tiene (spinge piano +3%) e torna al 100% negli ultimi `out` secondi
+            out = max(0.1, min(d - tin, float(z["out"])))
+            if u < tin:
+                v = 1 + (Z - 1) * _ease_out3(u / tin)
+            elif u < d - out:
+                v = Z * (1 + 0.03 * (u - tin) / max(1e-3, d - out - tin))
+            else:
+                top = Z * 1.03
+                v = top - (top - 1) * _ease_io(min(1.0, (u - (d - out)) / out))
+            best = max(best, v)
+            continue
         if u < tin:
             v = 1 + (Z - 1) * _ease_out3(u / tin)
         elif u < tin + hold:
@@ -540,10 +555,39 @@ def title_anim(u, left, anim="pop", H=1920):
 
 
 # ------------------------------------------------------------------ render
+def cut_list(fx, a, b):
+    """Tagli dentro la clip (secondi del VOD), uniti e ordinati, solo quelli dentro [a, b]."""
+    out = []
+    for c in sorted((fx or {}).get("cuts") or [], key=lambda c: float(c["s"])):
+        s0, e0 = max(a, float(c["s"])), min(b, float(c["e"]))
+        if e0 - s0 < 0.05:
+            continue
+        if out and s0 <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], e0)
+        else:
+            out.append([s0, e0])
+    return out
+
+
+def kept_time(cuts, a, t):
+    """Tempo t del VOD -> secondi dall'inizio della clip tolti i tagli prima di t."""
+    return (t - a) - sum(min(e, t) - s for s, e in cuts if s < t)
+
+
+def cap_look(fx, st):
+    """Posizione/grandezza/stile dei sottotitoli: quelli della clip se li hai cambiati, se no quelli di tutti."""
+    c = (fx or {}).get("cap") or {}
+    s2 = dict(st)
+    for k_fx, k_st in (("y", "cap_y"), ("size", "cap_size"), ("style", "style")):
+        if c.get(k_fx) is not None:
+            s2[k_st] = c[k_fx]
+    return s2
+
+
 def needs_fx(fx, st, words):
     if not fx:
         return False
-    return bool(fx.get("zooms")) or bool((fx.get("title") or {}).get("on") and (fx.get("title") or {}).get("text")) or bool(fx.get("caps") and words)
+    return bool(fx.get("cuts")) or bool(fx.get("zooms")) or bool((fx.get("title") or {}).get("on") and (fx.get("title") or {}).get("text")) or bool(fx.get("caps") and words)
 
 
 def _remap_audio(extra_in, afilt, amap):
@@ -558,6 +602,8 @@ def render(path, info, layout, start, end, out, fx, st, words=None, preview=Fals
            progress=lambda f: None, stop=lambda: False):
     import cv2
     W, H = (540, 960) if preview else (vrender.OUT_W, vrender.OUT_H)
+    st = cap_look(fx, st)
+    cuts = cut_list(fx, start, end)
     fps_src, _, _ = media.edit_rate(info)
     fps = 30.0 if preview else (fps_src if fps_src <= 61 else 60.0)
     dur = end - start
@@ -570,6 +616,15 @@ def render(path, info, layout, start, end, out, fx, st, words=None, preview=Fals
     extra_in, afilt, amap = _remap_audio(*bleep_args(censor or [], start, end, preview))
     args = ["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
             "-r", f"{fps:.5f}", "-i", "-", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", path] + extra_in
+    if cuts:
+        # tagli dentro la clip: l'audio salta gli stessi pezzi dei fotogrammi
+        sel = "+".join(f"between(t\\,{s0 - start:.3f}\\,{e0 - start:.3f})" for s0, e0 in cuts)
+        asel = f"aselect='not({sel})',asetpts=N/SR/TB"
+        if afilt and afilt[0] == "-af":
+            afilt = ["-af", afilt[1] + "," + asel]
+        elif afilt and afilt[0] == "-filter_complex":
+            afilt = ["-filter_complex", afilt[1] + f";[aout]{asel}[aoutc]"]
+            amap = ["-map", "[aoutc]"]
     args += afilt + ["-map", "0:v"] + amap
     args += (media.venc("preview") + ["-c:a", "aac", "-b:a", "96k"]) if preview else (media.venc("high") + ["-c:a", "aac", "-b:a", "192k"])
     args += ["-shortest", "-movflags", "+faststart", out]
@@ -607,8 +662,10 @@ def render(path, info, layout, start, end, out, fx, st, words=None, preview=Fals
                     raise RuntimeError("Non riesco a leggere il video della clip")
                 buf = last if len(buf) == 0 else (buf + bytes(W * H * 3 - len(buf)))
             last = buf
-            fr = np.frombuffer(buf, np.uint8).reshape(H, W, 3).copy()
             t = start + i / fps
+            if cuts and any(s0 <= t < e0 for s0, e0 in cuts):
+                continue
+            fr = np.frombuffer(buf, np.uint8).reshape(H, W, 3).copy()
 
             def overlay_caps(img):
                 nonlocal pi
@@ -686,8 +743,17 @@ def export_layers(c, fx, st, words, layout, outdir):
     from PIL import Image
     W, H = vrender.OUT_W, vrender.OUT_H
     a, b = float(c["start"]), float(c["end"])
+    st = cap_look(fx, st)
+    cuts = cut_list(fx, a, b)
+
+    def rel(t):  # secondi dall'inizio della clip, tolti i tagli
+        return round(kept_time(cuts, a, t), 3)
+
+    def gone(s0, e0):  # tutto dentro un taglio
+        return any(cs <= s0 and e0 <= ce for cs, ce in cuts)
     os.makedirs(outdir, exist_ok=True)
-    res = {"caps": [], "title": None, "zooms": [], "center": cam_center(layout, W, H)}
+    res = {"caps": [], "title": None, "zooms": [], "center": cam_center(layout, W, H),
+           "cuts": [[round(s0 - a, 3), round(e0 - a, 3)] for s0, e0 in cuts]}
     if fx.get("caps") and words:
         pieces = caption_pieces(words, st, W, H, a, b)
         fcache = {}
@@ -702,7 +768,9 @@ def export_layers(c, fx, st, words, layout, outdir):
             full.save(fp, compress_level=3)
             if ent:
                 g0 = s0
-            res["caps"].append({"s": round(s0 - a, 3), "e": round(e0 - a, 3), "png": fp, "cx": cx, "cy": cy,
+            if gone(s0, e0):
+                continue
+            res["caps"].append({"s": rel(s0), "e": rel(e0), "png": fp, "cx": cx, "cy": cy,
                                 "anim": anim if ent else "nessuna"})
     tt = fx.get("title") or {}
     if tt.get("on") and (tt.get("text") or "").strip():
@@ -713,11 +781,12 @@ def export_layers(c, fx, st, words, layout, outdir):
             img.save(fp, compress_level=3)
             ts, te = max(a, float(tt.get("s", a))), min(b, float(tt.get("e", b)))
             if te > ts:
-                res["title"] = {"s": round(ts - a, 3), "e": round(te - a, 3), "png": fp, "cx": (bb[0] + bb[2]) / 2, "cy": (bb[1] + bb[3]) / 2,
+                res["title"] = {"s": rel(ts), "e": rel(te), "png": fp, "cx": (bb[0] + bb[2]) / 2, "cy": (bb[1] + bb[3]) / 2,
                                 "anim": title_look(tt, st)["anim"]}
     for z in fx.get("zooms") or []:
         zs, ze = max(a, float(z["s"])), min(b, float(z["e"]))
-        if ze - zs > 0.2:
-            res["zooms"].append({"s": round(zs - a, 3), "e": round(ze - a, 3), "z": float(z.get("z", 1.3)),
-                                 "full": round(float(z["e"]) - float(z["s"]), 3), "off": round(zs - float(z["s"]), 3)})
+        if ze - zs > 0.2 and not gone(zs, ze):
+            res["zooms"].append({"s": rel(zs), "e": rel(ze), "z": float(z.get("z", 1.3)),
+                                 "full": round(float(z["e"]) - float(z["s"]), 3), "off": round(zs - float(z["s"]), 3),
+                                 "out": z.get("out")})
     return res
