@@ -22,11 +22,38 @@ def main():
     srv = make_server("127.0.0.1", port, jarvis.app, threaded=True)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     jarvis.start_learner()
-    win = webview.create_window("Jarvis Clipper", f"http://127.0.0.1:{port}/", width=1440, height=920,
-                                min_size=(1000, 680), background_color="#0b0d10")
-    jarvis.WINDOW = win
-    webview.start()
-    os._exit(0)
+    url = f"http://127.0.0.1:{port}/"
+    try:
+        win = webview.create_window("Jarvis Clipper", url, width=1440, height=920,
+                                    min_size=(1000, 680), background_color="#0b0d10")
+        jarvis.WINDOW = win
+        webview.start()
+        os._exit(0)
+    except Exception:
+        # la finestra interna non parte (pythonnet/.NET bloccato o rovinato): apro Jarvis in Edge come app
+        traceback.print_exc()
+        jarvis.WINDOW = None
+        browser_fallback(url)
+        srv_wait()
+
+
+def browser_fallback(url):
+    import subprocess, webbrowser
+    for exe in (os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), r"Microsoft\Edge\Application\msedge.exe"),
+                os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), r"Microsoft\Edge\Application\msedge.exe")):
+        if os.path.exists(exe):
+            try:
+                subprocess.Popen([exe, f"--app={url}", "--window-size=1440,920"])
+                return
+            except Exception:
+                pass
+    webbrowser.open(url)
+
+
+def srv_wait():
+    import time
+    while True:
+        time.sleep(3600)
 
 
 if __name__ == "__main__":
