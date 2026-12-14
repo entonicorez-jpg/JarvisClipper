@@ -1304,6 +1304,9 @@ def clean_fx(fx, c):
     if isinstance(cp.get("style"), str) and cp["style"]:
         cap["style"] = cp["style"][:20]
     out = {"zooms": zs, "caps": bool(fx.get("caps")), "title": tt}
+    sp = sorted({round(float(x), 2) for x in (fx.get("splits") or []) if isinstance(x, (int, float)) and c["start"] < float(x) < c["end"]})
+    if sp:
+        out["splits"] = sp[:200]
     if cuts:
         out["cuts"] = cuts
     if cap:
@@ -1481,6 +1484,69 @@ def api_export(pid):
     ids = [int(i) for i in d.get("ids", [])]
     ok = start_job(pid, "export", lambda: job_export(pid, ids, d.get("render", True), d.get("filmcraft", False)))
     return jsonify({"ok": ok})
+
+
+# ------------------------------------------------------------------ esporta UNA clip in MP4 e condividi
+MP4ST = {}  # "pid/cid" -> {running, progress, path, error}
+
+
+@app.route("/api/project/<pid>/clip/<int:cid>/mp4", methods=["GET", "POST"])
+def api_clip_mp4(pid, cid):
+    key = f"{pid}/{cid}"
+    if request.method == "POST" and not (MP4ST.get(key) or {}).get("running"):
+        p = load(pid)
+        c = next((x for x in p["clips"] if x["id"] == cid), None)
+        if not c:
+            abort(404)
+        out = p["out_dir"]
+        os.makedirs(out, exist_ok=True)
+        safe = re.sub(r"[^\w\s-]+", "", ((c.get("fx") or {}).get("title") or {}).get("text") or c.get("title", ""))[:40].strip()
+        fp = os.path.join(out, f"Short_{cid:02d}_{safe}.mp4".replace(" ", "_"))
+        MP4ST[key] = {"running": True, "progress": 0.0, "path": fp, "error": None}
+
+        def work():
+            try:
+                render_clip(pid, load(pid), c, fp + ".part.mp4", False, {},
+                            lambda f: MP4ST[key].update(progress=round(f, 3)))
+                os.replace(fp + ".part.mp4", fp)
+                MP4ST[key].update(running=False, progress=1.0)
+            except Exception as e:
+                traceback.print_exc()
+                MP4ST[key].update(running=False, error=str(e)[:400])
+        threading.Thread(target=work, daemon=True).start()
+    return jsonify(MP4ST.get(key) or {"running": False, "progress": 0, "path": None, "error": None})
+
+
+SHARE_URLS = {"tiktok": "https://www.tiktok.com/tiktokstudio/upload",
+              "instagram": "https://www.instagram.com/",
+              "youtube": "https://studio.youtube.com/"}
+
+
+@app.route("/api/share", methods=["POST"])
+def api_share():
+    """Apre la pagina di caricamento del social, mette la descrizione negli appunti e mostra il file
+    nella cartella: basta trascinarlo nella pagina e incollare (Ctrl+V) la descrizione."""
+    d = request.json or {}
+    path, target, cap = d.get("path") or "", d.get("target") or "", d.get("caption") or ""
+    if target not in SHARE_URLS:
+        return jsonify({"error": "social sconosciuto"}), 400
+    import subprocess
+    if cap:
+        try:
+            import base64
+            b64 = base64.b64encode(cap.encode("utf-8")).decode()
+            ps = f"Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))"
+            subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(ps.encode("utf-16-le")).decode()],
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=15)
+        except Exception:
+            pass
+    if path and os.path.exists(path) and d.get("show_file", True):
+        try:
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        except Exception:
+            pass
+    webbrowser.open(SHARE_URLS[target])
+    return jsonify({"ok": True})
 
 
 @app.route("/api/project/<pid>/stop", methods=["POST"])
