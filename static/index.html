@@ -182,7 +182,18 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
 #fxm .box{width:min(1180px,96vw);max-height:94vh;overflow:auto;padding:18px 20px}
 .fxhead{display:flex;align-items:center;gap:10px;margin-bottom:12px}.fxhead b{font-size:17px}.fxhead .sp{flex:1}
 .fxgrid{display:grid;grid-template-columns:300px 1fr;gap:18px}
-.fxvid video{width:300px;aspect-ratio:9/16;background:#000;border-radius:14px;display:block}
+.fxvid video{width:100%;height:100%;object-fit:cover;background:#000;display:block}
+.fxstage{position:relative;width:300px;aspect-ratio:9/16;background:#000;border-radius:14px;overflow:hidden;cursor:pointer}
+.fxzbox{position:absolute;inset:0;will-change:transform}
+.fxcap{position:absolute;left:4%;right:4%;transform:translateY(-50%);text-align:center;font-weight:900;line-height:1.05;pointer-events:none;paint-order:stroke fill;white-space:pre-wrap}
+.fxcap.pop{animation:fxpop .16s ease-out}
+@keyframes fxpop{from{transform:translateY(-50%) scale(.72)}to{transform:translateY(-50%) scale(1)}}
+.fxtit{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none}
+.fxtit.pop{animation:fxtpop .22s ease-out}
+@keyframes fxtpop{from{transform:scale(.6);opacity:0}to{transform:scale(1);opacity:1}}
+.fxwait{position:absolute;left:0;right:0;bottom:10px;text-align:center;font-size:12px;color:#fff;text-shadow:0 1px 3px #000;display:none}
+.fxbigplay{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:46px;color:#fff;opacity:.85;text-shadow:0 2px 10px #000;pointer-events:none}
+.fxctl{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:13px;width:300px}.fxctl .sp{flex:1}
 .fxtl{position:relative;background:#0e1115;border:1px solid var(--line);border-radius:12px;padding:6px 10px 8px 92px;user-select:none;touch-action:none}
 .fxrow{position:relative;height:34px;margin:6px 0;border-radius:8px;background:#161a21}
 .fxrow .lab{position:absolute;left:-86px;top:8px;width:80px;font-size:12px;color:var(--mut);white-space:nowrap}
@@ -547,12 +558,15 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
 <div class="modal" id="fxm"><div class="box">
   <div class="fxhead"><b>🎬 Monta lo short</b><span class="hint" id="fxName"></span><span class="sp"></span><span class="fxstat" id="fxMsg"></span><button onclick="fxExport(false)">⬇️ Esporta MP4</button><button onclick="shOpen()">📤 Condividi</button><button class="pri" onclick="fxClose()">Fatto ✓</button></div>
   <div class="fxgrid">
-    <div class="fxvid"><video id="fxv" controls playsinline loop></video>
-      <div class="fxhelp">L'anteprima si aggiorna da sola qualche secondo dopo ogni modifica.<br><span class="kbd">Spazio</span> play/pausa</div></div>
+    <div class="fxvid"><div class="fxstage" id="fxStage" onclick="fxPlay()">
+        <div class="fxzbox" id="fxZbox"><video id="fxv" playsinline></video><div class="fxcap" id="fxCap"></div><img class="fxtit" id="fxTitZ" alt=""></div>
+        <img class="fxtit" id="fxTit" alt=""><div class="fxwait" id="fxWait">⏳ Preparo l'anteprima veloce…</div><div class="fxbigplay" id="fxBigPlay">▶</div></div>
+      <div class="fxctl"><button class="sm" onclick="fxPlay()" id="fxPlayB">▶</button><span id="fxTime">0:00.0 / 0:00.0</span><span class="sp"></span><span class="hint" id="fxLiveTag"></span></div>
+      <div class="fxhelp">L'anteprima è <b>in tempo reale</b>: zoom, tagli, titolo e sottotitoli li vedi subito mentre li cambi. Il video finale (Esporta MP4) è identico ma col motion blur.<br><span class="kbd">Spazio</span> play/pausa</div></div>
     <div>
       <div class="fxtl" id="fxtl"></div>
       <div class="fxlegend"><span><i style="background:#3a7bd5"></i>pezzi del video</span><span><i style="background:#ff5a5a;width:3px"></i>punto dove hai tagliato</span><span><i style="background:#53fc18"></i>zoom</span><span><i style="background:#ff9a1f"></i>dezoom</span><span><i style="background:#7b5cff"></i>titolo</span><span><i style="background:#ffb020"></i>parole sottotitoli</span><span><i style="background:#ff3d5a;width:3px"></i>punto che stai guardando</span></div>
-      <div class="fxhelp">⌨️ Come in FilmCraft: <span class="kbd">S</span> = taglia dove sei · clic su un pezzo 🎞️ + <span class="kbd">D</span> = toglilo e unisci · <span class="kbd">Ctrl</span>+<span class="kbd">Z</span> = annulla · <span class="kbd">Spazio</span> = play/pausa<br>🖱️ <b>Trascina</b> zoom e titolo per spostarli, i <b>bordi</b> per allungarli · <b>doppio clic</b> sulla corsia zoom = nuovo zoom · clic + <span class="kbd">Canc</span> = toglilo</div>
+      <div class="fxhelp">⌨️ Come in FilmCraft: <span class="kbd">S</span> = taglia dove sei · clic su un pezzo 🎞️ + <span class="kbd">D</span> o <span class="kbd">Ctrl</span>+<span class="kbd">X</span> = toglilo e unisci · <span class="kbd">Ctrl</span>+<span class="kbd">Z</span> = annulla · <span class="kbd">Spazio</span> = play/pausa<br>🖱️ <b>Trascina</b> zoom e titolo per spostarli, i <b>bordi</b> per allungarli · <b>doppio clic</b> sulla corsia zoom = nuovo zoom · clic + <span class="kbd">Canc</span> = toglilo</div>
 
       <div class="fxtabs"><button data-t="taglio" class="on">✂️ Taglio</button><button data-t="zoom">🔍 Zoom</button><button data-t="titolo">🏷️ Titolo</button><button data-t="sott">💬 Sottotitoli</button><button data-t="stile">🎨 Stile salvato</button></div>
 
@@ -751,12 +765,13 @@ async function fxOpen(id){
   FX={id,a:c.start,b:c.end,fx:JSON.parse(JSON.stringify(c.fx)),sel:-1,preview:c.preview,words:c.capwords||[]};
   if(!FX.fx.title)FX.fx.title={on:false,text:'',s:c.start,e:Math.min(c.end,c.start+4)};
   $('#fxName').textContent=`· clip ${id} · ${(c.end-c.start).toFixed(0)}s`;$('#fxMsg').textContent='';
-  const v=$('#fxv');v.src=c.preview?`/p/${PID}/${c.preview}`:'';
+  const v=$('#fxv');v.removeAttribute('src');v.load();LV={ready:false};FX.titKey='';fxLive();
   if(/[#|]/.test(FX.fx.title.text||'')){FX.fx.title.text=fxCleanTitle(FX.fx.title.text);fxQueue(300)}
   $('#fxTon').checked=!!FX.fx.title.on;$('#fxTtext').value=FX.fx.title.text||'';$('#fxCon').checked=!!FX.fx.caps;
   if(!FX.fx.cuts)FX.fx.cuts=[];if(!FX.fx.splits)FX.fx.splits=[];if(!FX.fx.cap)FX.fx.cap={};FX.selc=-1;FX.selv=-1;FX.undo=[];
-  await fxLoadGlob();preLoad();fxCapUI();fxDraw();$('#fxm').classList.add('on');
-  v.ontimeupdate=fxPh;
+  await fxLoadGlob();preLoad();fxCapUI();fxDraw();$('#fxm').classList.add('on');fxTitFetch();
+  v.onplay=v.onpause=()=>{$('#fxPlayB').textContent=v.paused?'▶':'⏸';$('#fxBigPlay').style.display=v.paused?'':'none'};
+  cancelAnimationFrame(FXRAF);FXRAF=requestAnimationFrame(fxTick);
 }
 function fxPos(v){v=+v;return v<34?'in alto ('+v+'%)':(v<67?'al centro ('+v+'%)':'in basso ('+v+'%)')}
 document.addEventListener('click',e=>{const b=e.target.closest('.fxtabs button');if(!b)return;document.querySelectorAll('.fxtabs button').forEach(x=>x.classList.toggle('on',x===b));
@@ -780,7 +795,9 @@ async function shGo(t){const p=await SH;if(!p)return;const cap=$('#shCap').value
 async function shAll(){const p=await SH;if(!p)return;const cap=$('#shCap').value;
   for(const t of ['tiktok','instagram']){await api('/api/share',{path:p,target:t,caption:cap,show_file:t==='tiktok'});await new Promise(k=>setTimeout(k,800))}
   await shGo('youtube')}
-function fxClose(){if(FXT){clearTimeout(FXT);fxSave()}$('#fxv').pause();$('#fxm').classList.remove('on');FX=null}
+function fxClose(){if(FXT){clearTimeout(FXT);fxSave()}$('#fxv').pause();$('#fxm').classList.remove('on');cancelAnimationFrame(FXRAF);
+  // ora rifaccio in sottofondo le miniature delle clip cambiate (mentre editi non le rifaccio: va tutto più veloce)
+  if(FX&&FX.glob)api('/api/shortfx',{set:{},pid:PID,rerender:true});else if(FX&&FX.dirty)api(`/api/project/${PID}/clip/${FX.id}`,{rerender:true});FX=null}
 async function fxLoadGlob(){const r=await api('/api/shortfx');FXS=r;const s=r.set;
   $('#gStyle').innerHTML=r.styles.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');$('#gStyle').value=s.style;
   $('#gAnim').innerHTML=r.anims.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');$('#gAnim').value=s.anim;
@@ -793,18 +810,69 @@ async function fxLoadGlob(){const r=await api('/api/shortfx');FXS=r;const s=r.se
   $('#gZoom').value=Math.round(s.zoom*100);$('#gZoomT').textContent=Math.round(s.zoom*100)+'%';$('#gZlen').value=Math.round(s.zoom_len*10);$('#gZlenT').textContent=s.zoom_len.toFixed(1)+' s';$('#gZon').checked=!!s.zoom_on;
   $('#gZout').value=Math.round((s.zoom_out||0)*10);$('#gZoutT').textContent=(+(s.zoom_out||0.4)).toFixed(1)+' s';
   $('#cStyle').innerHTML='<option value="">come tutte</option>'+r.styles.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}
-async function fxGlob(set,rer=true){if(!PID)return;$('#fxMsg').textContent=rer?'⏳ aggiorno le anteprime di tutte le clip…':'';
-  const r=await api('/api/shortfx',{set,pid:PID,rerender:rer});FXS.set=r.set;
+async function fxGlob(set,rer=true){if(!PID)return;if(FX){FX.glob=true;rer=false}$('#fxMsg').textContent=rer?'⏳ aggiorno le anteprime di tutte le clip…':'';
+  const r=await api('/api/shortfx',{set,pid:PID,rerender:rer});FXS.set=r.set;if(FX){fxTitFetch(true);FX.capKey=''}
   $('#gZoomT').textContent=Math.round(r.set.zoom*100)+'%';$('#gZlenT').textContent=r.set.zoom_len.toFixed(1)+' s';$('#gZoutT').textContent=(+(r.set.zoom_out||0.4)).toFixed(1)+' s';$('#gFontW').innerHTML=r.font_ok?'':'⚠️ font non trovato sul PC: uso quello dello stile'}
 function fxSnap(){if(!FX)return;FX.undo=FX.undo||[];FX.undo.push(JSON.stringify(FX.fx));if(FX.undo.length>60)FX.undo.shift()}
 function fxUndo(){if(!FX||!FX.undo||!FX.undo.length){$('#fxMsg').textContent='niente da annullare';return}FX.fx=JSON.parse(FX.undo.pop());FX.sel=-1;FX.selv=-1;fxSelUI();fxCapUI();fxDraw();fxQueue(400);$('#fxMsg').textContent='↶ annullato'}
 function fxSet(fn,slow){if(!FX)return;fxSnap();fn(FX.fx);fxDraw();fxQueue(slow?1400:500)}
-function fxQueue(ms){$('#fxMsg').textContent='✏️ modificato…';clearTimeout(FXT);FXT=setTimeout(fxSave,ms)}
-async function fxSave(){FXT=null;if(!FX)return;const id=FX.id;$('#fxMsg').textContent='⏳ aggiorno l\'anteprima…';
-  const r=await api(`/api/project/${PID}/clip/${id}`,{fx:FX.fx,rerender:true});const c=P.clips.find(x=>x.id===id);if(c&&r.fx)c.fx=r.fx}
+function fxQueue(ms){$('#fxMsg').textContent='✏️ modificato…';clearTimeout(FXT);FXT=setTimeout(fxSave,ms);fxTitFetch();if(FX&&FX.fx.caps&&!FX.words.length&&!FX.capw){FX.capw=true;fxCapWords().finally(()=>{if(FX)FX.capw=false})}}
+async function fxSave(){FXT=null;if(!FX)return;const id=FX.id;FX.dirty=true;
+  const r=await api(`/api/project/${PID}/clip/${id}`,{fx:FX.fx,rerender:false});const c=P.clips.find(x=>x.id===id);if(c&&r.fx)c.fx=r.fx;if(FX&&FX.id===id)$('#fxMsg').textContent='✅ salvato'}
 function fxPoll(p){if(!FX)return;const c=(p.clips||[]).find(x=>x.id===FX.id);if(!c)return;
   if(c.capwords&&c.capwords.length!==FX.words.length){FX.words=c.capwords;fxDraw()}
+  if(LV.ready)return;
   if(c.preview&&c.preview!==FX.preview){FX.preview=c.preview;const v=$('#fxv'),t=v.currentTime,pl=!v.paused;v.src=`/p/${PID}/${c.preview}`;v.onloadedmetadata=()=>{try{v.currentTime=Math.min(t,v.duration-0.05)}catch(e){};if(pl)v.play()};if(!FXT)$('#fxMsg').textContent='✅ anteprima aggiornata'}}
+/* ---------- anteprima in tempo reale ---------- */
+let LV={ready:false},FXRAF=0;
+async function fxLive(){if(!FX)return;const id=FX.id;$('#fxWait').style.display='';
+  let r=await api(`/api/project/${PID}/clip/${id}/live`,{a:FX.a,b:FX.b});
+  while(FX&&FX.id===id&&!r.ready&&!r.error){await new Promise(k=>setTimeout(k,700));r=await api(`/api/project/${PID}/clip/${id}/live`,{a:FX.a,b:FX.b})}
+  if(!FX||FX.id!==id)return;$('#fxWait').style.display='none';
+  if(r.error){$('#fxMsg').textContent='❌ anteprima: '+r.error;return}
+  const v=$('#fxv'),t=LV.ready?fxVod(v.currentTime||0):FX.a,pl=!v.paused;
+  LV={ready:true,off:r.off,dur:r.dur,cam:r.cam,url:r.url};if(r.words&&r.words.length&&!FX.words.length){FX.words=r.words;fxDraw()}
+  $('#fxZbox').style.transformOrigin=`${(r.cam[0]*100).toFixed(2)}% ${(r.cam[1]*100).toFixed(2)}%`;
+  v.src=r.url;v.onloadedmetadata=()=>{v.currentTime=Math.max(0,t-LV.off);if(pl)v.play()};$('#fxLiveTag').textContent='⚡ tempo reale';fxCapWords()}
+async function fxCapWords(){if(!FX||!FX.fx.caps||FX.words.length)return;const id=FX.id;$('#fxLiveTag').textContent='⏳ trascrivo i sottotitoli…';
+  for(let i=0;i<200&&FX&&FX.id===id&&FX.fx.caps;i++){const r=await api(`/api/project/${PID}/clip/${id}/capwords`,{});
+    if(r.words&&r.words.length){FX.words=r.words;FX.capKey='';fxDraw();break}if(!r.running&&i>0)break;await new Promise(k=>setTimeout(k,2500))}
+  if(FX&&FX.id===id)$('#fxLiveTag').textContent='⚡ tempo reale'}
+function fxPlay(){const v=$('#fxv');if(!v.src)return;if(v.paused){const t=fxVod(v.currentTime||0);if(t<FX.a-0.05||t>=FX.b-0.05)v.currentTime=fxVid(FX.a);v.play()}else v.pause()}
+function fxEase3(p){return 1-Math.pow(1-p,3)}function fxEaseIO(p){return p<.5?4*p*p*p:1-Math.pow(-2*p+2,3)/2}
+function fxZoomAt(t){let best=1;for(const z of FX.fx.zooms||[]){const s=z.s,e=z.e,Z=z.z||1.3;if(!(s<=t&&t<e)||Z<=1)continue;const d=e-s,tin=Math.min(.16,d*.2),u=t-s;
+  const out=Math.max(.1,Math.min(d-tin-.05,fxZOut(z)));let v;if(u<tin)v=1+(Z-1)*fxEase3(u/tin);else if(u<d-out)v=Z*(1+.03*(u-tin)/Math.max(1e-3,d-out-tin));
+  else{const top=Z*1.03;v=top-(top-1)*fxEaseIO(Math.min(1,(u-(d-out))/out))}best=Math.max(best,v)}return best}
+function fxCapStyle(){const st=FXS.set,c=FX.fx.cap||{},sid=c.style||st.style,sty=(FXS.styles||[]).find(x=>x.id===sid)||FXS.styles[0];
+  return {sty,y:c.y!=null?c.y:st.cap_y,size:c.size!=null?c.size:st.cap_size,n:+st.words||sty.words||3,upper:st.upper==null?sty.upper:st.upper,font:st.font||sty.font,anim:st.anim}}
+function fxCapGroups(){const L=fxCapStyle(),ws=FX.words.filter(w=>w.e>FX.a&&w.s<FX.b&&!fxCuts().some(k=>w.s>=k.s&&w.e<=k.e)),g=[];let cur=[];
+  for(const w of ws){if(cur.length&&(cur.length>=L.n||w.s-cur[cur.length-1].e>0.6)){g.push(cur);cur=[]}cur.push(w)}if(cur.length)g.push(cur);
+  return g.map((ws,i)=>({s:ws[0].s,e:Math.max(ws[ws.length-1].e,g[i+1]&&g[i+1][0].s-ws[ws.length-1].e<0.3?g[i+1][0].s:ws[ws.length-1].e),ws}))}
+const FXBAD=/^(cazz|minchi|merd|stronz|vaffanc|fancul|puttan|troi|coglion|bastard|porc[oa]dio|dio(cane|porco)|fuck|shit)/i;
+function fxCapRender(t){const el=$('#fxCap');if(!FX.fx.caps||!FX.words.length){el.style.display='none';return}
+  const key=JSON.stringify([FX.words.length,FX.fx.cap,FXS.set.style,FXS.set.words,FXS.set.upper,FXS.set.cap_y,FXS.set.cap_size,FXS.set.font,fxCuts()]);
+  if(key!==FX.capKey){FX.capKey=key;FX.capG=fxCapGroups();FX.capL=fxCapStyle()}
+  const g=FX.capG.find(q=>q.s<=t&&t<q.e);if(!g){el.style.display='none';FX.capI=-1;return}
+  const L=FX.capL,S=L.sty,W=$('#fxStage').clientWidth,px=W*0.085*L.size/100;
+  const wi=g.ws.findIndex(w=>w.s<=t&&t<w.e+0.05);const txt=w=>{let x=(w.w||'').trim();if(FXS.set.censor&&FXBAD.test(x))x=x[0]+'*'.repeat(Math.max(1,x.length-2))+x.slice(-1);return L.upper?x.toUpperCase():x};
+  const hl=(S.hl&&S.hl[0])||null;
+  const html=g.ws.map((w,i)=>`<span style="color:${i===wi&&hl?hl:S.fill}${i===wi&&hl&&S.hls>1?`;font-size:${S.hls}em`:''}">${esc(txt(w))}</span>`).join(' ');
+  const gi=FX.capG.indexOf(g);if(gi!==FX.capI||html!==FX.capH){if(gi!==FX.capI&&L.anim!=='nessuna'){el.classList.remove('pop');void el.offsetWidth;el.classList.add('pop')}FX.capI=gi;FX.capH=html;el.innerHTML=html}
+  el.style.display='';el.style.top=(L.y*100)+'%';el.style.fontSize=px+'px';el.style.fontFamily=`'${L.font}','${S.font}',Arial Black,sans-serif`;
+  el.style.webkitTextStroke=S.stroke?`${(S.sw*px*1.6).toFixed(1)}px ${S.stroke}`:'0';el.style.textShadow=S.shadow?'0 3px 6px #000a':'none';
+  el.style.background=S.box||'transparent';el.style.borderRadius=S.box?'8px':'0';el.style.padding=S.box?'2px 8px':'0';el.style.left=S.box?'50%':'4%';el.style.right=S.box?'auto':'4%';
+  el.style.transform=S.box?'translate(-50%,-50%)':''}
+let FXTT=null;
+function fxTitFetch(force){if(!FX)return;clearTimeout(FXTT);FXTT=setTimeout(async()=>{if(!FX)return;const t=FX.fx.title||{};
+  const key=JSON.stringify([t.text,t.style,t.size,t.y,t.upper,FXS&&[FXS.set.title_style,FXS.set.title_size,FXS.set.title_y,FXS.set.title_upper]]);if(key===FX.titKey&&!force)return;FX.titKey=key;
+  if(!(t.text||'').trim()){FX.titPng=null;return}const r=await api(`/api/project/${PID}/clip/${FX.id}/titlepng`,{title:t});if(FX&&FX.titKey===key){FX.titPng=r.png;['#fxTit','#fxTitZ'].forEach(i=>$(i).src=r.png||'')}},250)}
+function fxTick(){FXRAF=requestAnimationFrame(fxTick);if(!FX||!LV.ready)return;const v=$('#fxv');let t=fxVod(v.currentTime||0);
+  if(!v.paused){if(t>=FX.b-0.02||t<FX.a-0.3){v.currentTime=fxVid(FX.a);t=FX.a}const k=fxCuts().find(k=>k.s<=t&&t<k.e-0.02);if(k){v.currentTime=fxVid(k.e);t=k.e}}
+  const z=fxZoomAt(t);$('#fxZbox').style.transform=z>1.0005?`scale(${z.toFixed(4)})`:'none';
+  fxCapRender(t);
+  const T=FX.fx.title||{},on=T.on&&(T.text||'').trim()&&FX.titPng&&T.s<=t&&t<T.e,tz=!!(FXS&&FXS.set.title_zoom);
+  for(const [id,show] of [['#fxTit',on&&!tz],['#fxTitZ',on&&tz]]){const el=$(id),was=el.style.display==='block';if(show&&!was){el.style.display='block';el.classList.remove('pop');void el.offsetWidth;el.classList.add('pop')}else if(!show&&was)el.style.display='none'}
+  fxPh();const ed=fxEd(t),D=fxEdDur();$('#fxTime').textContent=`${fmtT(ed).replace(/^0:/,'0:')} / ${fmtT(D)}`}
 /* timeline come in FilmCraft: i pezzi tagliati spariscono e il resto si unisce (tempo "montato") */
 function fxCuts(){return (FX.fx.cuts||[]).filter(k=>k.e>FX.a&&k.s<FX.b).map(k=>({s:Math.max(FX.a,k.s),e:Math.min(FX.b,k.e)})).sort((a,b)=>a.s-b.s)}
 function fxEd(t){t=Math.max(FX.a,Math.min(FX.b,t));return (t-FX.a)-fxCuts().reduce((a,k)=>a+Math.max(0,Math.min(t,k.e)-k.s),0)}
@@ -854,8 +922,8 @@ function fxDraw(){if(!FX)return;const f=FX.fx,d=fxEdDur();let h='<div class="fxr
       const v=$('#fxv');if(v.duration)v.currentTime=Math.max(0,fxVid(o.s)-0.3)}})}
 /* tempo del VOD <-> tempo dell'anteprima (che salta i tagli già salvati) */
 function fxSavedCuts(){const c=P.clips.find(x=>x.id===FX.id);return ((c&&c.fx&&c.fx.cuts)||[]).filter(k=>k.e>FX.a&&k.s<FX.b)}
-function fxVid(t){return Math.max(0,(t-FX.a)-fxSavedCuts().reduce((a,k)=>a+Math.max(0,Math.min(t,k.e)-Math.max(FX.a,k.s)),0))}
-function fxVod(v){let t=FX.a+v;for(const k of fxSavedCuts()){if(k.s<t)t+=Math.min(FX.b,k.e)-Math.max(FX.a,k.s)}return Math.min(FX.b,t)}
+function fxVid(t){if(LV.ready)return Math.max(0,t-LV.off);return Math.max(0,(t-FX.a)-fxSavedCuts().reduce((a,k)=>a+Math.max(0,Math.min(t,k.e)-Math.max(FX.a,k.s)),0))}
+function fxVod(v){if(LV.ready)return LV.off+v;let t=FX.a+v;for(const k of fxSavedCuts()){if(k.s<t)t+=Math.min(FX.b,k.e)-Math.max(FX.a,k.s)}return Math.min(FX.b,t)}
 function fmtT(t){const m=Math.floor(t/60),s=t-m*60;return m+':'+(s<10?'0':'')+s.toFixed(1)}
 async function fxTrim(k,dt){if(!FX)return;const c=P.clips.find(x=>x.id===FX.id),dur=(P.info&&P.info.dur)||1e9;
   if(k==='start')FX.a=+Math.max(0,Math.min(FX.b-3,FX.a+dt)).toFixed(2);else FX.b=+Math.min(dur,Math.max(FX.a+3,FX.b+dt)).toFixed(2);
@@ -863,7 +931,8 @@ async function fxTrim(k,dt){if(!FX)return;const c=P.clips.find(x=>x.id===FX.id),
   FX.fx.zooms=FX.fx.zooms.filter(z=>z.e>FX.a+0.3&&z.s<FX.b-0.3).map(z=>({...z,s:Math.max(FX.a,z.s),e:Math.min(FX.b,z.e)}));
   FX.fx.cuts=(FX.fx.cuts||[]).filter(q=>q.e>FX.a&&q.s<FX.b);
   c.start=FX.a;c.end=FX.b;c._w=null;fxDraw();clearTimeout(FXT);FXT=null;$('#fxMsg').textContent='⏳ aggiorno l\'anteprima…';
-  clearTimeout(FX._tt);FX._tt=setTimeout(async()=>{const r=await api(`/api/project/${PID}/clip/${FX.id}`,{start:FX.a,end:FX.b,fx:FX.fx,rerender:true});if(r.fx)c.fx=r.fx;try{trimDraw(c)}catch(e){}},700)}
+  clearTimeout(FX._tt);FX._tt=setTimeout(async()=>{const r=await api(`/api/project/${PID}/clip/${FX.id}`,{start:FX.a,end:FX.b,fx:FX.fx,rerender:false});FX.dirty=true;if(r.fx)c.fx=r.fx;try{trimDraw(c)}catch(e){}
+    $('#fxMsg').textContent='✅ salvato';if(!LV.ready||FX.a<LV.off-0.01||FX.b>LV.off+LV.dur+0.01)fxLive()},500)}
 function fxTrimHere(k){const t=fxVod($('#fxv').currentTime||0);fxTrim(k,(k==='start'?t-FX.a:t-FX.b))}
 function fxCutHere(){const t=fxVod($('#fxv').currentTime||0);fxSet(f=>{f.cuts.push({s:+t.toFixed(2),e:+Math.min(FX.b,t+1).toFixed(2)});f.cuts.sort((a,b)=>a.s-b.s)})}
 function fxZOut(z){return z.out!=null?z.out:Math.max(0.3,Math.min(0.8,(z.e-z.s)*0.25))}
@@ -876,7 +945,7 @@ function fxCapUI(){if(!FX||!FXS)return;const c=FX.fx.cap||{},s=FXS.set;$('#cStyl
 let PRE=null;
 async function preLoad(){PRE=await api('/api/presets');$('#preSel').innerHTML=PRE.presets.map(p=>`<option value="${p.id}">${esc(p.name)}${p.builtin?'':' (tuo)'}</option>`).join('');if(PRE.current)$('#preSel').value=PRE.current}
 async function preApply(all){const id=$('#preSel').value;if(all&&!confirm('Rifaccio zoom e sottotitoli di TUTTE le clip con questo stile? (titoli e tagli restano)'))return;
-  $('#preMsg').textContent='⏳ applico…';PRE=await api('/api/presets',{action:'apply',id,pid:PID,clips:!!all});await fxLoadGlob();
+  $('#preMsg').textContent='⏳ applico…';PRE=await api('/api/presets',{action:'apply',id,pid:PID,clips:!!all});await fxLoadGlob();FX.titKey='';FX.capKey='';fxTitFetch(true);
   if(all){const r=await api(`/api/project/${PID}`);if(r&&r.clips){P.clips=r.clips;const c=P.clips.find(x=>x.id===FX.id);if(c&&c.fx){FX.fx=JSON.parse(JSON.stringify(c.fx));if(!FX.fx.cuts)FX.fx.cuts=[];if(!FX.fx.cap)FX.fx.cap={};if(!FX.fx.title)FX.fx.title={on:false,text:'',s:FX.a,e:FX.a+4}}}}
   fxCapUI();fxDraw();$('#preMsg').textContent='✅ stile applicato'}
 async function preSave(){const cur=$('#preSel').value;const name=prompt('Nome dello stile (es. Reaction, Gioco, Horror…). Se è uno che esiste già lo aggiorno con le impostazioni di adesso:',(PRE.presets.find(p=>p.id===cur)||{}).name||'');if(!name)return;
@@ -902,11 +971,12 @@ window.addEventListener('keydown',e=>{if(!FX||!$('#fxm').classList.contains('on'
   if((e.key==='Delete'||e.key==='Backspace')&&FX.sel>=0){e.preventDefault();const i=FX.sel;FX.sel=-1;fxSelUI();fxSet(f=>f.zooms.splice(i,1))}
   else if((e.key==='Delete'||e.key==='Backspace')&&FX.selv>=0){e.preventDefault();fxDelSeg()}
   if((e.key==='z'||e.key==='Z')&&(e.ctrlKey||e.metaKey)){e.preventDefault();fxUndo();return}
+  if((e.key==='x'||e.key==='X')&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(FX.selv>=0)fxDelSeg();else if(FX.sel>=0){const i=FX.sel;FX.sel=-1;fxSelUI();fxSet(f=>f.zooms.splice(i,1))}else $('#fxMsg').textContent='Prima clicca un pezzo 🎞️ o uno zoom';return}
   if(!e.ctrlKey&&!e.metaKey&&(e.key==='s'||e.key==='S')){e.preventDefault();fxSplit()}
   if(!e.ctrlKey&&!e.metaKey&&(e.key==='d'||e.key==='D')){e.preventDefault();fxDelSeg()}
   if(e.key==='i'||e.key==='I'){FX.markIn=fxVod($('#fxv').currentTime||0);$('#fxMsg').textContent='✂️ inizio taglio segnato: premi O dove finisce'}
   if((e.key==='o'||e.key==='O')&&FX.markIn!=null){const a=FX.markIn,b=fxVod($('#fxv').currentTime||0);FX.markIn=null;if(b-a>0.1)fxSet(f=>{f.cuts.push({s:+a.toFixed(2),e:+b.toFixed(2)});f.cuts.sort((x,y)=>x.s-y.s)})}
-  if(e.key===' '){e.preventDefault();const v=$('#fxv');v.paused?v.play():v.pause()}
+  if(e.key===' '){e.preventDefault();fxPlay()}
   if(e.key==='Escape')fxClose()});
 
 async function openFolder(){await api(`/api/project/${PID}/open`,{})}

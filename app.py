@@ -1350,7 +1350,10 @@ def api_shortfx():
             p = load(pid)
             queue_previews(pid, [x["id"] for x in p.get("clips", [])])
     st = shortfx.settings(cfg())
-    return jsonify({"set": st, "styles": [{"id": k, "name": v[0], "words": v[9]} for k, v in shortfx.STYLES.items()],
+    hexc = lambda c: "#%02x%02x%02x" % tuple(c) if c else None
+    return jsonify({"set": st, "styles": [{"id": k, "name": v[0], "font": v[1], "fill": hexc(v[2]), "hl": [hexc(x) for x in v[3]], "hls": v[4],
+                                           "stroke": hexc(v[5]), "sw": v[6], "shadow": v[7], "box": hexc(v[8]), "words": v[9], "upper": v[10]}
+                                          for k, v in shortfx.STYLES.items()],
                     "anims": [{"id": a, "name": n} for a, n in shortfx.ANIMS],
                     "title_anims": [{"id": a, "name": n} for a, n in shortfx.TITLE_ANIMS],
                     "title_styles": [{"id": a, "name": n} for a, n in shortfx.TITLE_STYLES],
@@ -1484,6 +1487,95 @@ def api_export(pid):
     ids = [int(i) for i in d.get("ids", [])]
     ok = start_job(pid, "export", lambda: job_export(pid, ids, d.get("render", True), d.get("filmcraft", False)))
     return jsonify({"ok": ok})
+
+
+# ------------------------------------------------------------------ anteprima in tempo reale dell'editor dello short
+# Il video verticale "pulito" della clip (con qualche secondo in più prima e dopo) si fa una volta sola;
+# zoom, tagli, titolo e sottotitoli li disegna l'editor sopra, subito, senza rifare il video.
+LIVE = {}  # "pid/cid" -> {running, file, off, dur, error}
+LIVE_PAD = 12.0
+
+
+@app.route("/api/project/<pid>/clip/<int:cid>/live", methods=["GET", "POST"])
+def api_clip_live(pid, cid):
+    key = f"{pid}/{cid}"
+    p = load(pid)
+    c = next((x for x in p["clips"] if x["id"] == cid), None)
+    if not c:
+        abort(404)
+    d = request.get_json(silent=True) or {}
+    a = float(d.get("a", c["start"])); b = float(d.get("end", d.get("b", c["end"])))
+    cur = LIVE.get(key) or {}
+    ok = cur.get("file") and cur["off"] <= a + 0.01 and cur["off"] + cur["dur"] >= b - 0.01 and os.path.exists(os.path.join(pdir(pid), cur["file"]))
+    if not ok and not cur.get("running"):
+        off = max(0.0, a - LIVE_PAD)
+        end = min(p["info"]["dur"], b + LIVE_PAD)
+        name = f"live_{cid}_{int(time.time() * 1000) % 10 ** 8}.mp4"
+        LIVE[key] = dict(cur, running=True, error=None)
+
+        def work():
+            try:
+                render.render(p["src_path"], p["info"], p["layout"], off, end, os.path.join(pdir(pid), name), preview=True)
+                old = (LIVE.get(key) or {}).get("file")
+                LIVE[key] = {"running": False, "file": name, "off": round(off, 3), "dur": round(end - off, 3), "error": None}
+                if old and old != name:
+                    try:
+                        os.remove(os.path.join(pdir(pid), old))
+                    except OSError:
+                        pass
+            except Exception as e:
+                traceback.print_exc()
+                LIVE[key] = dict(LIVE.get(key) or {}, running=False, error=str(e)[:300])
+        threading.Thread(target=work, daemon=True).start()
+    cur = LIVE.get(key) or {}
+    W, H = 540, 960
+    cx, cy = shortfx.cam_center(p["layout"], W, H)
+    ready = bool(cur.get("file")) and not cur.get("running") and cur["off"] <= a + 0.01 and cur["off"] + cur["dur"] >= b - 0.01
+    return jsonify({"ready": ready, "running": bool(cur.get("running")), "error": cur.get("error"),
+                    "url": f"/p/{pid}/{cur['file']}" if cur.get("file") else None, "off": cur.get("off"), "dur": cur.get("dur"),
+                    "cam": [cx / W, cy / H], "words": c.get("capwords") or []})
+
+
+@app.route("/api/project/<pid>/clip/<int:cid>/titlepng", methods=["POST"])
+def api_clip_titlepng(pid, cid):
+    """Il titolo TikTok come immagine, uguale a quella del video finale (per l'anteprima in tempo reale)."""
+    import base64, io
+    p = load(pid)
+    tt = (request.json or {}).get("title") or {}
+    if not (tt.get("text") or "").strip():
+        return jsonify({"png": None})
+    img = shortfx.title_image(tt, shortfx.settings(cfg()), p["layout"], 540, 960)
+    if img is None:
+        return jsonify({"png": None})
+    bb = img.getbbox()
+    buf = io.BytesIO()
+    img.save(buf, "PNG", compress_level=1)
+    return jsonify({"png": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
+                    "cx": (bb[0] + bb[2]) / 2 / 540, "cy": (bb[1] + bb[3]) / 2 / 960})
+
+
+CAPW = {}
+
+
+@app.route("/api/project/<pid>/clip/<int:cid>/capwords", methods=["POST"])
+def api_clip_capwords(pid, cid):
+    """Trascrive la clip per i sottotitoli (in sottofondo) se non l'ha ancora fatto."""
+    key = f"{pid}/{cid}"
+    if not CAPW.get(key):
+        CAPW[key] = True
+
+        def work():
+            try:
+                p = load(pid)
+                c = next(x for x in p["clips"] if x["id"] == cid)
+                clip_words(pid, p, c, {})
+            except Exception:
+                traceback.print_exc()
+            finally:
+                CAPW[key] = False
+        threading.Thread(target=work, daemon=True).start()
+    c = next((x for x in load(pid)["clips"] if x["id"] == cid), {})
+    return jsonify({"running": bool(CAPW.get(key)), "words": c.get("capwords") or []})
 
 
 # ------------------------------------------------------------------ esporta UNA clip in MP4 e condividi
