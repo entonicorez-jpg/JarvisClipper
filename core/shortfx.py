@@ -16,7 +16,7 @@ from . import media, render as vrender
 
 # ------------------------------------------------------------------ impostazioni
 DEFAULTS = {
-    "zoom_on": True, "zoom": 1.3, "zoom_len": 2.4, "zoom_out": 0.0,
+    "zoom_on": True, "zoom": 1.3, "zoom_len": 2.4, "zoom_out": 0.4,
     "title_on": True, "title_size": 82, "title_y": None, "title_upper": False, "title_zoom": False, "title_len": 4.0,
     "title_anim": "pop", "title_style": "classico",
     "caps_on": True, "style": "jarvis", "font": "Provicali", "words": 0, "upper": None, "anim": "pop",
@@ -80,8 +80,7 @@ def auto_zooms(c, half, st):
         if any(abs(t - o["s"]) < L + 1.0 for o in out) or t < a or t > b - 0.6:
             continue
         q = {"s": round(t, 2), "e": round(min(b, t + L), 2), "z": round(Z + (0.08 if lv >= 2 else 0), 2)}
-        if float(st.get("zoom_out") or 0) > 0:
-            q["out"] = round(min(float(st["zoom_out"]), (q["e"] - q["s"]) * 0.6), 2)
+        q["out"] = round(min(float(st.get("zoom_out") or default_out(q["e"] - q["s"])), (q["e"] - q["s"]) * 0.6), 2)
         out.append(q)
     out.sort(key=lambda o: o["s"])
     for i, o in enumerate(out):
@@ -132,6 +131,11 @@ def _ease_io(p):
     return 0.5 - 0.5 * math.cos(math.pi * p)
 
 
+def default_out(d):
+    """Dezoom finale di uno zoom senza durata scelta: circa un quarto, tra 0,3 e 0,8 s."""
+    return max(0.3, min(0.8, d * 0.25))
+
+
 def zoom_at(zooms, t):
     """Scala dello zoom al tempo t (secondi VOD): entra in 0.16 s, tiene un attimo, poi dezooma piano."""
     best = 1.0
@@ -142,9 +146,9 @@ def zoom_at(zooms, t):
         d = e - s
         tin, hold = min(0.16, d * 0.2), min(0.35, d * 0.2)
         u = t - s
-        if z.get("out") is not None:
+        if True:  # un solo zoom: entra veloce, tiene e negli ultimi secondi fa il dezoom
             # stile "ZOOM + DEZOOM": entra veloce, tiene (spinge piano +3%) e torna al 100% negli ultimi `out` secondi
-            out = max(0.1, min(d - tin, float(z["out"])))
+            out = max(0.1, min(d - tin - 0.05, float(z["out"]) if z.get("out") is not None else default_out(d)))
             if u < tin:
                 v = 1 + (Z - 1) * _ease_out3(u / tin)
             elif u < d - out:
@@ -788,5 +792,5 @@ def export_layers(c, fx, st, words, layout, outdir):
         if ze - zs > 0.2 and not gone(zs, ze):
             res["zooms"].append({"s": rel(zs), "e": rel(ze), "z": float(z.get("z", 1.3)),
                                  "full": round(float(z["e"]) - float(z["s"]), 3), "off": round(zs - float(z["s"]), 3),
-                                 "out": z.get("out")})
+                                 "out": z.get("out") if z.get("out") is not None else default_out(float(z["e"]) - float(z["s"]))})
     return res

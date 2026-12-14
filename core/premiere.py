@@ -94,8 +94,8 @@ def short_layers(Ly, d, F, rate, flavor, cid):
             tin = max(2, min(F(0.16), ln // 4))
             hold = min(F(0.35), ln // 4)
             keys = _tkf(0, 100) + _tkf(tin, big) + _tkf(tin + hold, big, True) + _tkf(ln, 100)
-            if z.get("out") is not None:
-                o = max(2, min(ln - tin - 1, F(float(z["out"]))))
+            if True:  # zoom + dezoom negli ultimi secondi
+                o = max(2, min(ln - tin - 1, F(float(z.get("out") or 0.4))))
                 keys = _tkf(0, 100) + _tkf(tin, big) + _tkf(ln - o, big * 1.03, True) + _tkf(ln, 100)
             out.append(f'<generatoritem id="zm{cid}_{i}"><name>ZOOM JARVIS</name><enabled>TRUE</enabled><duration>{ln + 1}</duration>{rate}'
                        f"<start>{a}</start><end>{b}</end><in>0</in><out>{ln}</out><effect><name>Livello di regolazione</name>"
