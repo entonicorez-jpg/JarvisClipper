@@ -58,8 +58,14 @@ def install(on_exit):
                 if tot:
                     STATE.update(progress=0.95 * done / tot, msg=f"Scarico l'aggiornamento… {done / 1e6:.0f}/{tot / 1e6:.0f} MB")
         STATE.update(progress=1.0, msg="Installo: Jarvis si chiude e si riapre da solo tra pochi secondi…")
-        flags = 0x00000008 | 0x00000200 if sys.platform == "win32" else 0  # DETACHED_PROCESS | NEW_PROCESS_GROUP
-        subprocess.Popen([dst, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"],
+        flags = 0x00000008 | 0x00000200 | 0x08000000 if sys.platform == "win32" else 0  # DETACHED | NEW_GROUP | NO_WINDOW
+        # il Setup parte solo DOPO che Jarvis si è chiuso del tutto: se copia i file mentre l'app è ancora
+        # aperta, qualche file resta a metà e l'app non si apre più (errore Python.Runtime.dll)
+        ps = (f"Wait-Process -Id {os.getpid()} -Timeout 30 -ErrorAction SilentlyContinue; "
+              "Get-Process JarvisClipper -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; "
+              "Start-Sleep -Milliseconds 800; "
+              f"Start-Process -FilePath '{dst}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS'")
+        subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
                          creationflags=flags, close_fds=True)
         threading.Timer(2.5, on_exit).start()
     except Exception as e:

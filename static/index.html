@@ -91,7 +91,8 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
 .foot .sp{flex:1}
 .modal{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:50}
 .modal.on{display:grid}
-.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px;width:min(560px,92vw)}
+.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px;width:min(560px,92vw);max-height:92vh;overflow-y:auto;overscroll-behavior:contain}
+.modal{overflow-y:auto}
 .modal label{display:flex;flex-direction:column;gap:6px;margin:12px 0;color:var(--mut);font-size:12px}
 .done{background:#0f2414;border:1px solid #2f6d1f;border-radius:14px;padding:14px 16px;margin-bottom:22px;display:none}
 .done b{color:var(--acc)}
@@ -476,6 +477,7 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
             <button class="big2" onclick="edExportFC()" style="border-color:#a070ff88">🦉 Esporta per FilmCraft</button>
             <div class="hint" id="fcStat" style="margin-top:4px"></div>
             <button class="big2" onclick="edExportKden()" style="border-color:#5aa0ff66">🎞 Esporta per Kdenlive</button>
+            <button class="big2" onclick="edExportDV()" style="border-color:#ff8a3d66">🎬 Esporta per DaVinci Resolve</button>
             <div class="hint" style="margin-top:4px">Crea il progetto Kdenlive con tagli, zoom e censura già sulla timeline: doppio clic e lavori lì.</div>
             <button class="big2" onclick="openFolder()">📂 Apri cartella</button>
           </div>
@@ -752,7 +754,7 @@ async function refresh(){
   if(justDone&&j.name==='edit_ai'&&VIEW==='vEditor'){edLoad()}
   if(justDone&&j.name==='edit_preview'&&p.edit_preview){const v=$('#prevV');v.src=`/p/${PID}/${p.edit_preview}`;$('#prevModal').classList.add('on')}
   if(justDone&&j.name==='edit_export'&&p.last_edit_export){const e=p.last_edit_export,d=$('#done');d.style.display='block';
-    d.innerHTML=`✅ <b>Esportato.</b> ${e.xml?`In Premiere: <b>File › Importa</b> e scegli <code>${esc(e.xml.split(/[\\/]/).pop())}</code> · V1 = video tagliato (collegato all'audio), V2 = zoom come livello sopra (spostali e allungali), V3 = motion blur, A1 = audio unico, A2 = censura. `:''}${e.filmcraft&&e.filmcraft_opened?`FilmCraft Jarvis si sta aprendo con il montaggio già dentro. `:''}${e.filmcraft&&!e.filmcraft_opened?`FilmCraft: <b>File › Importa</b> (Ctrl+I) e scegli <code>${esc(e.filmcraft.split(/[\\/]/).pop())}</code> · V1 = video tagliato (collegato all'audio), V2 = zoom come livello sopra (spostali e allungali), V3 = motion blur, A1 = audio unico, A2 = censura. `:''}${e.kdenlive?`Kdenlive: fai <b>doppio clic</b> su <code>${esc(e.kdenlive.split(/[\\/]/).pop())}</code> (o File › Apri) · V1 = tagli e zoom (effetto Trasforma), V2 = zoom con motion blur, A2 = suoni di censura. `:''}${e.mp4?`Video pronto: <code>${esc(e.mp4.split(/[\\/]/).pop())}</code>. `:''}<button class="sm" onclick="openFolder()">Apri cartella</button>`;window.scrollTo({top:0,behavior:'smooth'})}
+    d.innerHTML=`✅ <b>Esportato.</b> ${e.xml?`In Premiere: <b>File › Importa</b> e scegli <code>${esc(e.xml.split(/[\\/]/).pop())}</code> · V1 = video tagliato (collegato all'audio), V2 = zoom come livello sopra (spostali e allungali), V3 = motion blur, A1 = audio unico, A2 = censura. `:''}${e.filmcraft&&e.filmcraft_opened?`FilmCraft Jarvis si sta aprendo con il montaggio già dentro. `:''}${e.filmcraft&&!e.filmcraft_opened?`FilmCraft: <b>File › Importa</b> (Ctrl+I) e scegli <code>${esc(e.filmcraft.split(/[\\/]/).pop())}</code> · V1 = video tagliato (collegato all'audio), V2 = zoom come livello sopra (spostali e allungali), V3 = motion blur, A1 = audio unico, A2 = censura. `:''}${e.kdenlive?`Kdenlive: fai <b>doppio clic</b> su <code>${esc(e.kdenlive.split(/[\\/]/).pop())}</code> (o File › Apri) · V1 = tagli e zoom (effetto Trasforma), V2 = zoom con motion blur, A2 = suoni di censura. `:''}${e.davinci?`DaVinci Resolve: <b>File › Importa › Timeline</b> (Ctrl+Shift+I) e scegli <code>${esc(e.davinci.split(/[\\/]/).pop())}</code> · V1 = video tagliato, V2 = zoom (clip “ZOOM CAM”), V3 = entrate/uscite degli zoom col motion blur, A1 = audio con i buchi sulle parolacce, A2 = suoni di censura. `:''}${e.mp4?`Video pronto: <code>${esc(e.mp4.split(/[\\/]/).pop())}</code>. `:''}<button class="sm" onclick="openFolder()">Apri cartella</button>`;window.scrollTo({top:0,behavior:'smooth'})}
 }
 function toggleLog(){const l=$('#jlog');l.style.display=l.style.display==='block'?'none':'block'}
 async function stopJob(){await api(`/api/project/${PID}/stop`,{})}
@@ -1539,6 +1541,8 @@ function edStats(){const r=ED.report||{};const box=(k,v)=>`<div class="stat"><sm
   $('#eStats').innerHTML=box('Prima',tcs(ED.range[1]-ED.range[0]))+box('Dopo',tcs(r.durata_finale||0))+box('Pezzi',r.tagli||0)+box('Tolti',tcs(r.tagliato||0))+box('Zoom',r.zoom||0)+box('Cam piena',r.cam_piena||0)+box('Spam tolto',(ED.spam||[]).length)+box('Bip',(ED.censor||[]).filter(c=>c.on).length)}
 async function edTruePreview(){await edSave();const r=await api(`/api/project/${PID}/edit/preview`,{t:$('#ev').currentTime});if(!r.ok)alert('Aspetta che finisca il lavoro in corso');else $('#jobbar').classList.remove('hidden')}
 async function edExportFC(){await edSave();const r=await api(`/api/project/${PID}/edit/export`,{premiere:false,mp4:false,filmcraft:true});
+  if(!r.ok)alert('Aspetta che finisca il lavoro in corso');else{$('#jobbar').classList.remove('hidden');window.scrollTo({top:0,behavior:'smooth'})}}
+async function edExportDV(){await edSave();const r=await api(`/api/project/${PID}/edit/export`,{premiere:false,mp4:false,davinci:true});
   if(!r.ok)alert('Aspetta che finisca il lavoro in corso');else{$('#jobbar').classList.remove('hidden');window.scrollTo({top:0,behavior:'smooth'})}}
 async function edExportKden(){await edSave();const r=await api(`/api/project/${PID}/edit/export`,{premiere:false,mp4:false,kdenlive:true});
   if(!r.ok)alert('Aspetta che finisca il lavoro in corso');else{$('#jobbar').classList.remove('hidden');window.scrollTo({top:0,behavior:'smooth'})}}

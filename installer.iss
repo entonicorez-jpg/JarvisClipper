@@ -29,6 +29,10 @@ Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Crea un'icona sul desktop"; GroupDescription: "Icone:"
 
+[InstallDelete]
+; file vecchi via prima di copiare i nuovi: niente versioni mischiate dopo un aggiornamento
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 Source: "dist\JarvisClipper\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

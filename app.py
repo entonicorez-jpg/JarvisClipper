@@ -531,13 +531,13 @@ def job_edit_preview(pid, t0):
     set_job(pid, msg="Anteprima vera pronta")
 
 
-def job_edit_export(pid, premiere_xml, mp4, kden=False, fcraft=False):
+def job_edit_export(pid, premiere_xml, mp4, kden=False, fcraft=False, davinci=False):
     p = load(pid); ed = p["edit"]; cam = p.get("edit_cam")
     out = p["out_dir"]; os.makedirs(out, exist_ok=True)
     base = re.sub(r'[\\/:*?"<>|]+', "", p.get("name", "video"))[:50]
     stamp = time.strftime("%H%M%S")
     res = {}
-    proj = premiere_xml or kden or fcraft
+    proj = premiere_xml or kden or fcraft or davinci
     steps = (1 if proj else 0) + (1 if mp4 else 0)
     k = 0
     if proj:
@@ -545,7 +545,7 @@ def job_edit_export(pid, premiere_xml, mp4, kden=False, fcraft=False):
         os.makedirs(fxdir, exist_ok=True)
         fx = None
         fc_adj = fcraft and filmcraft.has_cap("adjustment")
-        if premiere_xml or kden or (fcraft and not fc_adj):  # con i livelli di regolazione FilmCraft non ne ha bisogno
+        if premiere_xml or kden or davinci or (fcraft and not fc_adj):  # con i livelli di regolazione FilmCraft non ne ha bisogno
             fx = autoedit.render_fx(p["src_path"], p["info"], cam, ed, fxdir,
                                     lambda f, m: set_job(pid, progress=f / steps, msg=m), lambda: stopped(pid))
         bip = None
@@ -573,6 +573,12 @@ def job_edit_export(pid, premiere_xml, mp4, kden=False, fcraft=False):
                 res["filmcraft_opened"] = filmcraft.open_xml(fp_)
             except Exception as e:
                 set_job(pid, log="FilmCraft non si apre: " + str(e))
+        if davinci:
+            # DaVinci Resolve legge lo stesso XML (FCP 7): File › Importa › Timeline
+            dv = os.path.join(out, f"{base}_DAVINCI_{stamp}.xml")
+            premiere.build_autoedit_xml(ed, p["src_path"], p["info"], cam, dv, name=f"{base} - Montaggio Jarvis", fx=fx, bip=bip)
+            res["davinci"] = dv
+            set_job(pid, log="Timeline DaVinci Resolve: " + dv)
         if kden:
             kp = os.path.join(out, f"{base}_MONTATO_{stamp}.kdenlive")
             kdenlive.build(ed, p["src_path"], p["info"], cam, kp, name=f"{base} - Montaggio Jarvis", fx=fx, sfx=bip)
@@ -998,7 +1004,7 @@ def api_edit_preview(pid):
 @app.route("/api/project/<pid>/edit/export", methods=["POST"])
 def api_edit_export(pid):
     d = request.json or {}
-    return jsonify({"ok": start_job(pid, "edit_export", lambda: job_edit_export(pid, d.get("premiere", True), d.get("mp4", False), d.get("kdenlive", False), d.get("filmcraft", False)))})
+    return jsonify({"ok": start_job(pid, "edit_export", lambda: job_edit_export(pid, d.get("premiere", True), d.get("mp4", False), d.get("kdenlive", False), d.get("filmcraft", False), d.get("davinci", False)))})
 
 
 @app.route("/api/filmcraft", methods=["GET", "POST"])
