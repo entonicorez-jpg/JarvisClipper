@@ -209,6 +209,28 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
 .fxsec input[type=range]{width:120px;accent-color:var(--acc)}
 .fxglob{font-size:11px;color:var(--warm)}
 #fxm label{flex-direction:row;margin:0;align-items:center}
+.fxstat{font-size:13px;color:var(--warm)}
+.fxhelp{font-size:12px;color:var(--mut);margin-top:6px;line-height:1.5}
+.fxlegend{display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--mut);margin-top:6px}
+.fxlegend i{display:inline-block;width:12px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+.fxtabs{display:flex;gap:6px;margin-top:14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.fxtabs button{border:0;border-bottom:3px solid transparent;border-radius:8px 8px 0 0;background:transparent;padding:9px 14px;font-size:14px;color:var(--mut);cursor:pointer}
+.fxtabs button.on{color:#fff;border-bottom-color:var(--acc);background:#161a21}
+.fxpane{display:none}.fxpane.on{display:block}
+.fxcard{border:1px solid var(--line);border-left:4px solid #53fc18;border-radius:12px;padding:12px 14px;margin-top:12px;background:#11151b}
+.fxcard.glob{border-left-color:#ffb020}
+.fxct{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14px;margin-bottom:8px}
+.fxct .tag{font-size:10px;font-weight:800;letter-spacing:.06em;padding:3px 7px;border-radius:6px;flex:none;width:auto;display:inline-block}
+.tag.clip{background:#53fc1822;color:#53fc18;border:1px solid #53fc1866}.tag.all{background:#ffb02022;color:#ffb020;border:1px solid #ffb02066}
+.fxl{display:grid;grid-template-columns:150px 1fr auto;align-items:center;gap:12px;padding:6px 0;border-top:1px solid #ffffff0a}
+.fxl>span:first-child{font-size:13px;color:#cfd6e0}
+.fxl input[type=range]{width:100%;accent-color:var(--acc)}
+.fxl select{max-width:260px}
+.fxl .val{min-width:70px;text-align:right;font-size:13px;color:#fff}
+.fxnote{font-size:12px;color:var(--mut);margin:6px 0 2px;line-height:1.45}
+.fxbig{width:100%;font-size:15px;padding:10px 12px!important;margin:2px 0 6px}
+.fxcard label.tog{font-size:13px;color:#cfd6e0;display:flex;gap:6px;align-items:center;margin:0}
+
 #fxm .fxtl .lab{display:block}
 </style>
 </head>
@@ -519,61 +541,84 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
     <button onclick="ytuStop()">Ferma</button><button onclick="$('#ytu').classList.remove('on')">Chiudi</button><button class="pri" id="ytuGo" onclick="ytuStart()">📤 Carica</button></div>
 </div></div>
 <div class="modal" id="fxm"><div class="box">
-  <div class="fxhead"><b>🎬 Monta lo short</b><span class="hint" id="fxName"></span><span class="sp"></span><span class="hint" id="fxMsg"></span><button onclick="fxClose()">Fatto ✓</button></div>
+  <div class="fxhead"><b>🎬 Monta lo short</b><span class="hint" id="fxName"></span><span class="sp"></span><span class="fxstat" id="fxMsg"></span><button class="pri" onclick="fxClose()">Fatto ✓</button></div>
   <div class="fxgrid">
-    <div class="fxvid"><video id="fxv" controls playsinline loop></video><div class="hint" style="margin-top:6px">L'anteprima si aggiorna da sola dopo ogni modifica.</div></div>
+    <div class="fxvid"><video id="fxv" controls playsinline loop></video>
+      <div class="fxhelp">L'anteprima si aggiorna da sola qualche secondo dopo ogni modifica.<br><span class="kbd">Spazio</span> play/pausa</div></div>
     <div>
-      <div class="fxpre"><b>🎨 Stile di montaggio</b><select id="preSel"></select>
-        <button class="sm" onclick="preApply(false)" title="Usa questo stile per le clip nuove e per zoom/sottotitoli di tutti">Usa</button>
-        <button class="sm" onclick="preApply(true)" title="Rifà zoom e sottotitoli di TUTTE le clip del progetto con questo stile">🪄 Rifai tutte le clip così</button>
-        <button class="sm" onclick="preSave()">💾 Salva lo stile attuale…</button>
-        <span class="hint" id="preMsg"></span></div>
       <div class="fxtl" id="fxtl"></div>
-      <div class="hint" style="margin-top:4px">Trascina i blocchi per spostarli e i bordi per allungarli · <b>doppio clic</b> sulla corsia ZOOM = nuovo zoom lì, sulla corsia TAGLI = taglia quel pezzo · clic su un blocco + <span class="kbd">Canc</span> = toglilo · clic sul righello = vai a quel punto · <span class="kbd">I</span>/<span class="kbd">O</span> = inizio/fine taglio dal punto che stai guardando</div>
-      <div class="fxsec"><h4>✂️ Taglia e allunga la clip <span class="hint">l'arancione a righe nella corsia TAGLI viene saltato</span></h4>
-        <div class="row fxtrim">Inizio <button class="sm" onclick="fxTrim('start',-2)">−2s</button><button class="sm" onclick="fxTrim('start',-0.5)">−0.5</button><b id="fxTa"></b><button class="sm" onclick="fxTrim('start',0.5)">+0.5</button><button class="sm" onclick="fxTrim('start',2)">+2s</button>
-          <span style="width:18px"></span>Fine <button class="sm" onclick="fxTrim('end',-2)">−2s</button><button class="sm" onclick="fxTrim('end',-0.5)">−0.5</button><b id="fxTb"></b><button class="sm" onclick="fxTrim('end',0.5)">+0.5</button><button class="sm" onclick="fxTrim('end',2)">+2s</button>
-          <button class="sm" onclick="fxTrimHere('start')">⇤ Inizia da qui</button><button class="sm" onclick="fxTrimHere('end')">Finisci qui ⇥</button></div>
-        <div class="row"><button class="sm" onclick="fxCutHere()">✂️ Taglia 1 s da qui</button><button class="sm" onclick="fxSet(f=>f.cuts=[]);FX.selc=-1">Togli tutti i tagli</button><span class="hint" id="fxDur"></span></div>
+      <div class="fxlegend"><span><i style="background:#ff5a5a"></i>pezzo tagliato</span><span><i style="background:#53fc18"></i>zoom</span><span><i style="background:#ff9a1f"></i>dezoom</span><span><i style="background:#7b5cff"></i>titolo</span><span><i style="background:#ffb020"></i>parole sottotitoli</span><span><i style="background:#ff3d5a;width:3px"></i>punto che stai guardando</span></div>
+      <div class="fxhelp">🖱️ <b>Trascina</b> un blocco per spostarlo, i suoi <b>bordi</b> per allungarlo · <b>doppio clic</b> su una corsia vuota = aggiungi lì · clic su un blocco + <span class="kbd">Canc</span> = toglilo</div>
+
+      <div class="fxtabs"><button data-t="taglio" class="on">✂️ Taglio</button><button data-t="zoom">🔍 Zoom</button><button data-t="titolo">🏷️ Titolo</button><button data-t="sott">💬 Sottotitoli</button><button data-t="stile">🎨 Stile salvato</button></div>
+
+      <div class="fxpane on" id="fxp-taglio">
+        <div class="fxcard"><div class="fxct"><span class="tag clip">QUESTA CLIP</span> Inizio e fine</div>
+          <div class="fxl"><span>Inizio</span><div class="fxtrim"><button class="sm" onclick="fxTrim('start',-2)">−2 s</button><button class="sm" onclick="fxTrim('start',-0.5)">−0,5</button><b id="fxTa"></b><button class="sm" onclick="fxTrim('start',0.5)">+0,5</button><button class="sm" onclick="fxTrim('start',2)">+2 s</button><button class="sm" onclick="fxTrimHere('start')">⇤ Inizia da qui</button></div></div>
+          <div class="fxl"><span>Fine</span><div class="fxtrim"><button class="sm" onclick="fxTrim('end',-2)">−2 s</button><button class="sm" onclick="fxTrim('end',-0.5)">−0,5</button><b id="fxTb"></b><button class="sm" onclick="fxTrim('end',0.5)">+0,5</button><button class="sm" onclick="fxTrim('end',2)">+2 s</button><button class="sm" onclick="fxTrimHere('end')">Finisci qui ⇥</button></div></div>
+          <div class="fxl"><span>Durata finale</span><b id="fxDur"></b></div>
+          <div class="fxnote">"Da qui" usa il punto dove hai messo in pausa l'anteprima. Con − allunghi l'inizio all'indietro, con + allunghi la fine.</div></div>
+        <div class="fxcard"><div class="fxct"><span class="tag clip">QUESTA CLIP</span> Tagli in mezzo</div>
+          <div class="fxl"><span>Aggiungi</span><div class="fxtrim"><button class="sm" onclick="fxCutHere()">✂️ Taglia 1 s da qui</button><button class="sm" onclick="fxSet(f=>f.cuts=[]);FX.selc=-1">Togli tutti i tagli</button></div></div>
+          <div class="fxnote">Oppure: tasto <span class="kbd">I</span> dove inizia il pezzo da togliere e <span class="kbd">O</span> dove finisce, o doppio clic sulla corsia ✂️. Il pezzo a righe rosse viene saltato.</div></div>
       </div>
-      <div class="fxsec"><h4>🔍 Zoom su di te <span class="hint">ogni blocco: entra veloce col motion blur, tiene, e nella parte <b style="color:#ff9a1f">arancione</b> finale fa il dezoom</span></h4>
-        <div class="row"><button class="sm" onclick="fxAuto()">🪄 Rifai gli zoom automatici</button><button class="sm" onclick="fxZoomsClear()">Togli tutti</button>
-          <label id="fxZsel" style="display:none">Zoom selezionato <input type="range" min="105" max="250" id="fxZv" oninput="fxZoomVal(this.value)"> <b id="fxZvT"></b>
-            · Dezoom <input type="range" min="1" max="30" id="fxZo" oninput="fxZoomOut(this.value)"> <b id="fxZoT"></b></label></div>
-        <div class="row"><label>Forza degli zoom automatici <input type="range" min="110" max="180" id="gZoom" onchange="fxGlob({zoom:this.value/100},false)"> <b id="gZoomT"></b></label>
-          <label>Durata (dezoom) <input type="range" min="12" max="50" id="gZlen" onchange="fxGlob({zoom_len:this.value/10},false)"> <b id="gZlenT"></b></label>
-          <label>Dezoom finale <input type="range" min="1" max="20" id="gZout" onchange="fxGlob({zoom_out:this.value/10},false)"> <b id="gZoutT"></b></label>
-          <label class="tog" style="margin:0"><input type="checkbox" id="gZon" onchange="fxGlob({zoom_on:this.checked},false)"> metti gli zoom nelle clip nuove</label></div>
+
+      <div class="fxpane" id="fxp-zoom">
+        <div class="fxcard"><div class="fxct"><span class="tag clip">QUESTA CLIP</span> Zoom</div>
+          <div class="fxnote">Ogni zoom è <b>un solo blocco</b>: entra veloce col motion blur, resta zoomato e nella parte <b style="color:#ff9a1f">arancione</b> finale torna normale (dezoom).</div>
+          <div class="fxl"><span>Azioni</span><div class="fxtrim"><button class="sm" onclick="fxAuto()">🪄 Metti gli zoom in automatico</button><button class="sm" onclick="fxZoomsClear()">Togli tutti gli zoom</button></div></div>
+          <div id="fxZsel" style="display:none">
+            <div class="fxl"><span>Zoom selezionato</span><input type="range" min="105" max="250" id="fxZv" oninput="fxZoomVal(this.value)"><b id="fxZvT" class="val"></b></div>
+            <div class="fxl"><span>Il suo dezoom</span><input type="range" min="1" max="30" id="fxZo" oninput="fxZoomOut(this.value)"><b id="fxZoT" class="val"></b></div></div>
+          <div class="fxnote" id="fxZnone">Clicca uno zoom nella corsia 🔍 per cambiarne forza e dezoom.</div></div>
+        <div class="fxcard glob"><div class="fxct"><span class="tag all">TUTTE LE CLIP</span> Zoom automatici e nuovi</div>
+          <div class="fxl"><span>Quanto zooma</span><input type="range" min="110" max="180" id="gZoom" onchange="fxGlob({zoom:this.value/100},false)" oninput="$('#gZoomT').textContent=this.value+'%'"><b id="gZoomT" class="val"></b></div>
+          <div class="fxl"><span>Quanto dura</span><input type="range" min="12" max="50" id="gZlen" onchange="fxGlob({zoom_len:this.value/10},false)" oninput="$('#gZlenT').textContent=(this.value/10).toFixed(1)+' s'"><b id="gZlenT" class="val"></b></div>
+          <div class="fxl"><span>Dezoom finale</span><input type="range" min="1" max="20" id="gZout" onchange="fxGlob({zoom_out:this.value/10},false)" oninput="$('#gZoutT').textContent=(this.value/10).toFixed(1)+' s'"><b id="gZoutT" class="val"></b></div>
+          <div class="fxl"><span>Clip nuove</span><label class="tog"><input type="checkbox" id="gZon" onchange="fxGlob({zoom_on:this.checked},false)"> metti gli zoom in automatico</label></div></div>
       </div>
-      <div class="fxsec"><h4>🏷️ Titolo TikTok <label class="tog" style="margin:0"><input type="checkbox" id="fxTon" onchange="fxSet(f=>f.title.on=this.checked)"> mostra</label></h4>
-        <div class="row"><input type="text" id="fxTtext" style="flex:1;min-width:260px" placeholder="Scrivi il titolo (anche con emoji 😱🔥)" oninput="fxSet(f=>{f.title.text=this.value;if(this.value.trim())f.title.on=true;$('#fxTon').checked=f.title.on},true)">
-          <label>Dura <input type="number" id="fxTlen" min="0.5" max="120" step="0.5" style="width:64px" onchange="fxTitleLen(+this.value)"> s</label>
-          <button class="sm" onclick="fxTitleAll()">⏱ Per tutta la clip</button></div>
-        <div class="row"><label>Animazione <select id="tAnim" onchange="fxSet(f=>f.title.anim=this.value)"></select></label>
-          <label>Stile <select id="tStyle" onchange="fxSet(f=>f.title.style=this.value)"></select></label>
-          <label><input type="checkbox" id="tUp" onchange="fxSet(f=>f.title.upper=this.checked)"> TUTTO MAIUSCOLO</label></div>
-        <div class="row"><label>Grandezza <input type="range" min="50" max="140" id="tSize" onchange="fxSet(f=>f.title.size=+this.value)"></label>
-          <label>Altezza <input type="range" min="5" max="90" id="tY" onchange="fxSet(f=>f.title.y=this.value/100)"></label>
-          <label><input type="checkbox" id="gTz" onchange="fxGlob({title_zoom:this.checked})"> zooma anche il titolo</label>
-          <button class="sm" onclick="fxTitleStyleAll()">📋 Usa questo stile per tutte le clip</button>
-          <span class="fxglob">vale per tutte le clip</span></div>
+
+      <div class="fxpane" id="fxp-titolo">
+        <div class="fxcard"><div class="fxct"><span class="tag clip">QUESTA CLIP</span> Testo del titolo <label class="tog" style="margin-left:auto"><input type="checkbox" id="fxTon" onchange="fxSet(f=>f.title.on=this.checked)"> mostra il titolo</label></div>
+          <input type="text" id="fxTtext" class="fxbig" placeholder="Scrivi il titolo (anche con emoji 😱🔥)" oninput="fxSet(f=>{f.title.text=this.value;if(this.value.trim())f.title.on=true;$('#fxTon').checked=f.title.on},true)">
+          <div class="fxl"><span>Quanto resta</span><div class="fxtrim"><input type="number" id="fxTlen" min="0.5" max="120" step="0.5" style="width:70px" onchange="fxTitleLen(+this.value)"> secondi <button class="sm" onclick="fxTitleAll()">⏱ Per tutta la clip</button></div></div>
+          <div class="fxl"><span>Animazione</span><select id="tAnim" onchange="fxSet(f=>f.title.anim=this.value)"></select></div>
+          <div class="fxl"><span>Stile</span><select id="tStyle" onchange="fxSet(f=>f.title.style=this.value)"></select></div>
+          <div class="fxl"><span>Grandezza</span><input type="range" min="50" max="140" id="tSize" onchange="fxSet(f=>f.title.size=+this.value)" oninput="$('#tSizeT').textContent=this.value+'%'"><b id="tSizeT" class="val"></b></div>
+          <div class="fxl"><span>Posizione (altezza)</span><input type="range" min="5" max="90" id="tY" onchange="fxSet(f=>f.title.y=this.value/100)" oninput="$('#tYT').textContent=fxPos(this.value)"><b id="tYT" class="val"></b></div>
+          <div class="fxl"><span>Maiuscolo</span><label class="tog"><input type="checkbox" id="tUp" onchange="fxSet(f=>f.title.upper=this.checked)"> TUTTO MAIUSCOLO</label></div>
+          <div class="fxnote">La durata si cambia anche trascinando i bordi del blocco viola nella corsia 🏷️.</div></div>
+        <div class="fxcard glob"><div class="fxct"><span class="tag all">TUTTE LE CLIP</span></div>
+          <div class="fxl"><span>Copia l'aspetto</span><button class="sm" onclick="fxTitleStyleAll()">📋 Usa animazione, stile, grandezza e posizione di questo titolo per tutte</button></div>
+          <div class="fxl"><span>Zoom</span><label class="tog"><input type="checkbox" id="gTz" onchange="fxGlob({title_zoom:this.checked})"> il titolo si ingrandisce con lo zoom</label></div></div>
       </div>
-      <div class="fxsec"><h4>💬 Sottotitoli <label class="tog" style="margin:0"><input type="checkbox" id="fxCon" onchange="fxSet(f=>f.caps=this.checked)"> in questa clip</label><span class="hint">stanno sotto lo zoom: quando zoomma, zoommano anche loro</span></h4>
-        <div class="row"><b style="font-size:12px">Solo questa clip:</b>
-          <label>Stile <select id="cStyle" onchange="fxCap('style',this.value||null)"></select></label>
-          <label>Altezza <input type="range" min="10" max="92" id="cY" onchange="fxCap('y',this.value/100)"> <b id="cYT"></b></label>
-          <label>Grandezza <input type="range" min="50" max="180" id="cSize" onchange="fxCap('size',+this.value)"></label>
-          <button class="sm" onclick="FX.fx.cap={};fxCapUI();fxQueue(300)">↺ come tutte</button></div>
-        <div class="row"><label>Stile <select id="gStyle" onchange="fxGlob({style:this.value})"></select></label>
-          <label>Font <input type="text" id="gFont" style="width:130px" onchange="fxGlob({font:this.value.trim()||'Provicali'})"></label><span id="gFontW" class="hint"></span>
-          <label>Parole <select id="gWords" onchange="fxGlob({words:+this.value})"><option value="0">come lo stile</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
-          <label>Animazione <select id="gAnim" onchange="fxGlob({anim:this.value})"></select></label></div>
-        <div class="row"><label>Grandezza <input type="range" min="50" max="180" id="gCsize" onchange="fxGlob({cap_size:+this.value})"></label>
-          <label>Altezza <input type="range" min="10" max="92" id="gCy" onchange="fxGlob({cap_y:this.value/100})"></label>
-          <label>Maiuscolo <select id="gUp" onchange="fxGlob({upper:this.value===''?null:this.value==='1'})"><option value="">come lo stile</option><option value="1">sì</option><option value="0">no</option></select></label>
-          <label><input type="checkbox" id="gCens" onchange="fxGlob({censor:this.checked})"> censura le parolacce (c***o)</label>
-          <label><input type="checkbox" id="gCon" onchange="fxGlob({caps_on:this.checked},false)"> nelle clip nuove</label>
-          <span class="fxglob">vale per tutte le clip</span></div>
+
+      <div class="fxpane" id="fxp-sott">
+        <div class="fxcard"><div class="fxct"><span class="tag clip">QUESTA CLIP</span> <label class="tog" style="margin-left:auto"><input type="checkbox" id="fxCon" onchange="fxSet(f=>f.caps=this.checked)"> mostra i sottotitoli</label></div>
+          <div class="fxl"><span>Stile</span><select id="cStyle" onchange="fxCap('style',this.value||null)"></select></div>
+          <div class="fxl"><span>Posizione (altezza)</span><input type="range" min="10" max="92" id="cY" onchange="fxCap('y',this.value/100)" oninput="$('#cYT').textContent=fxPos(this.value)"><b id="cYT" class="val"></b></div>
+          <div class="fxl"><span>Grandezza</span><input type="range" min="50" max="180" id="cSize" onchange="fxCap('size',+this.value)" oninput="$('#cSizeT').textContent=this.value+'%'"><b id="cSizeT" class="val"></b></div>
+          <div class="fxl"><span></span><button class="sm" onclick="FX.fx.cap={};fxCapUI();fxQueue(300)">↺ Torna come tutte le clip</button></div>
+          <div class="fxnote">Stanno sotto lo zoom: quando zooma, si ingrandiscono anche loro.</div></div>
+        <div class="fxcard glob"><div class="fxct"><span class="tag all">TUTTE LE CLIP</span> Aspetto dei sottotitoli</div>
+          <div class="fxl"><span>Stile</span><select id="gStyle" onchange="fxGlob({style:this.value})"></select></div>
+          <div class="fxl"><span>Font</span><div class="fxtrim"><input type="text" id="gFont" style="width:150px" onchange="fxGlob({font:this.value.trim()||'Provicali'})"><span id="gFontW" class="hint"></span></div></div>
+          <div class="fxl"><span>Parole insieme</span><select id="gWords" onchange="fxGlob({words:+this.value})"><option value="0">come lo stile</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div>
+          <div class="fxl"><span>Animazione</span><select id="gAnim" onchange="fxGlob({anim:this.value})"></select></div>
+          <div class="fxl"><span>Grandezza</span><input type="range" min="50" max="180" id="gCsize" onchange="fxGlob({cap_size:+this.value})" oninput="$('#gCsizeT').textContent=this.value+'%'"><b id="gCsizeT" class="val"></b></div>
+          <div class="fxl"><span>Posizione (altezza)</span><input type="range" min="10" max="92" id="gCy" onchange="fxGlob({cap_y:this.value/100})" oninput="$('#gCyT').textContent=fxPos(this.value)"><b id="gCyT" class="val"></b></div>
+          <div class="fxl"><span>Maiuscolo</span><select id="gUp" onchange="fxGlob({upper:this.value===''?null:this.value==='1'})"><option value="">come lo stile</option><option value="1">sì</option><option value="0">no</option></select></div>
+          <div class="fxl"><span>Parolacce</span><label class="tog"><input type="checkbox" id="gCens" onchange="fxGlob({censor:this.checked})"> censurale (c***o)</label></div>
+          <div class="fxl"><span>Clip nuove</span><label class="tog"><input type="checkbox" id="gCon" onchange="fxGlob({caps_on:this.checked},false)"> metti i sottotitoli in automatico</label></div></div>
+      </div>
+
+      <div class="fxpane" id="fxp-stile">
+        <div class="fxcard glob"><div class="fxct"><span class="tag all">TUTTE LE CLIP</span> Stili di montaggio salvati</div>
+          <div class="fxnote">Uno stile = tutte le impostazioni di zoom, titolo e sottotitoli insieme. Ce n'è uno per le <b>reaction</b> e uno per i <b>giochi</b>; puoi salvarne di tuoi. Li uso anche io quando ti monto in FilmCraft.</div>
+          <div class="fxl"><span>Stile</span><select id="preSel"></select></div>
+          <div class="fxl"><span>Applica</span><div class="fxtrim"><button class="sm" onclick="preApply(false)">✔ Usalo da adesso</button><button class="sm" onclick="preApply(true)">🪄 Rifai tutte le clip con questo stile</button></div></div>
+          <div class="fxl"><span>Salva</span><button class="sm" onclick="preSave()">💾 Salva le impostazioni di adesso come stile…</button></div>
+          <div class="fxl"><span></span><span class="hint" id="preMsg"></span></div></div>
       </div>
     </div>
   </div>
@@ -698,6 +743,11 @@ async function fxOpen(id){
   await fxLoadGlob();preLoad();fxCapUI();fxDraw();$('#fxm').classList.add('on');
   v.ontimeupdate=fxPh;
 }
+function fxPos(v){v=+v;return v<34?'in alto ('+v+'%)':(v<67?'al centro ('+v+'%)':'in basso ('+v+'%)')}
+document.addEventListener('click',e=>{const b=e.target.closest('.fxtabs button');if(!b)return;document.querySelectorAll('.fxtabs button').forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('.fxpane').forEach(p=>p.classList.toggle('on',p.id==='fxp-'+b.dataset.t))});
+function fxVals(){const set=(i,t)=>{const e=$(i);if(e)e.textContent=t};set('#tSizeT',$('#tSize').value+'%');set('#tYT',fxPos($('#tY').value));
+  set('#cSizeT',$('#cSize').value+'%');set('#gCsizeT',$('#gCsize').value+'%');set('#gCyT',fxPos($('#gCy').value))}
 function fxClose(){if(FXT){clearTimeout(FXT);fxSave()}$('#fxv').pause();$('#fxm').classList.remove('on');FX=null}
 async function fxLoadGlob(){const r=await api('/api/shortfx');FXS=r;const s=r.set;
   $('#gStyle').innerHTML=r.styles.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');$('#gStyle').value=s.style;
@@ -735,7 +785,7 @@ function fxDraw(){if(!FX)return;const f=FX.fx,d=FX.b-FX.a;let h='<div class="fxr
   const rc=$('#fxRc');rc.ondblclick=e=>{if(e.target!==rc)return;const t=fxT(e,rc);fxSet(f=>{f.cuts.push({s:+Math.max(FX.a,t-0.5).toFixed(2),e:+Math.min(FX.b,t+0.5).toFixed(2)});f.cuts.sort((a,b)=>a.s-b.s)})};
   rc.onpointerdown=e=>{if(e.target===rc){FX.selc=-1;rc.querySelectorAll('.fxb').forEach(x=>x.classList.remove('sel'))}};
   $('#fxTa').textContent=fmtT(FX.a);$('#fxTb').textContent=fmtT(FX.b);
-  const kept=(FX.b-FX.a)-(f.cuts||[]).reduce((t,k)=>t+Math.max(0,Math.min(FX.b,k.e)-Math.max(FX.a,k.s)),0);$('#fxDur').textContent=`durata finale: ${kept.toFixed(1)} s`+(kept>60?' ⚠️ più di 60 s':'');
+  const kept=(FX.b-FX.a)-(f.cuts||[]).reduce((t,k)=>t+Math.max(0,Math.min(FX.b,k.e)-Math.max(FX.a,k.s)),0);$('#fxDur').textContent=`${kept.toFixed(1)} s`+(kept>60?' ⚠️ più di 60 s (troppo per uno short)':'');
   const rz=$('#fxRz');rz.ondblclick=e=>{if(e.target!==rz)return;const t=fxT(e,rz),L=FXS?FXS.set.zoom_len:2.4,Z=FXS?FXS.set.zoom:1.3;
     const O=FXS?+(FXS.set.zoom_out||0.4):0.4;
     fxSet(f=>{const q={s:+t.toFixed(2),e:+Math.min(FX.b,t+L).toFixed(2),z:Z};if(O>0)q.out=Math.min(O,+(L*0.6).toFixed(1));f.zooms.push(q);f.zooms.sort((a,b)=>a.s-b.s)});FX.sel=FX.fx.zooms.findIndex(z=>Math.abs(z.s-t)<0.01);fxDraw()};
@@ -770,7 +820,7 @@ function fxZOut(z){return z.out!=null?z.out:Math.max(0.3,Math.min(0.8,(z.e-z.s)*
 function fxZoomOut(v){if(!FX||FX.sel<0)return;const z=FX.fx.zooms[FX.sel];z.out=Math.max(0.1,Math.min(+(v/10).toFixed(1),+(z.e-z.s-0.2).toFixed(1)));$('#fxZoT').textContent=z.out+' s';fxDraw();fxQueue(900)}
 function fxTitleLen(v){if(!FX||!(v>0))return;fxSet(f=>{f.title.e=+Math.min(FX.b,f.title.s+v).toFixed(2);if(f.title.text.trim())f.title.on=true})}
 function fxCap(k,v){if(!FX)return;if(v==null)delete FX.fx.cap[k];else FX.fx.cap[k]=v;if(!FX.fx.caps){FX.fx.caps=true;$('#fxCon').checked=true}fxCapUI();fxDraw();fxQueue(600)}
-function fxCapUI(){if(!FX||!FXS)return;const c=FX.fx.cap||{},s=FXS.set;$('#cStyle').value=c.style||'';const y=c.y!=null?c.y:s.cap_y;$('#cY').value=Math.round(y*100);$('#cYT').textContent=Math.round(y*100)+'%'+(c.y!=null?'':' (tutte)');$('#cSize').value=c.size!=null?c.size:s.cap_size;
+function fxCapUI(){if(!FX||!FXS)return;const c=FX.fx.cap||{},s=FXS.set;$('#cStyle').value=c.style||'';const y=c.y!=null?c.y:s.cap_y;$('#cY').value=Math.round(y*100);$('#cYT').textContent=fxPos(Math.round(y*100))+(c.y!=null?'':' · come tutte');$('#cSize').value=c.size!=null?c.size:s.cap_size;fxVals();$('#cYT').textContent=fxPos(Math.round(y*100))+(c.y!=null?'':' · come tutte');
   $('#fxTlen').value=(FX.fx.title.e-FX.fx.title.s).toFixed(1)}
 /* stili di montaggio salvati */
 let PRE=null;
@@ -783,7 +833,7 @@ async function preSave(){const cur=$('#preSel').value;const name=prompt('Nome de
   const ex=PRE.presets.find(p=>p.name.replace(/^\W+\s*/,'').toLowerCase()===name.replace(/^\W+\s*/,'').toLowerCase());const id=ex?ex.id:name.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'')||'stile';
   PRE=await api('/api/presets',{action:'save',id,name:ex?ex.name:name});await preLoad();$('#preSel').value=id;$('#preMsg').textContent='💾 salvato (anche in '+PRE.folder+')'}
 function fxPh(){const el=$('#fxPh');if(!el||!FX)return;const v=$('#fxv');const t=fxVod(v.currentTime||0);const L=92,tl=$('#fxtl');const w=tl.clientWidth-L-10;el.style.left=(L+w*Math.max(0,Math.min(1,(t-FX.a)/(FX.b-FX.a))))+'px'}
-function fxSelUI(){const z=FX&&FX.sel>=0?FX.fx.zooms[FX.sel]:null;$('#fxZsel').style.display=z?'':'none';if(z){$('#fxZv').value=Math.round(z.z*100);$('#fxZvT').textContent=Math.round(z.z*100)+'%';$('#fxZo').value=Math.round(fxZOut(z)*10);$('#fxZoT').textContent=fxZOut(z).toFixed(1)+' s'}}
+function fxSelUI(){const z=FX&&FX.sel>=0?FX.fx.zooms[FX.sel]:null;$('#fxZsel').style.display=z?'':'none';$('#fxZnone').style.display=z?'none':'';if(z){$('#fxZv').value=Math.round(z.z*100);$('#fxZvT').textContent=Math.round(z.z*100)+'%';$('#fxZo').value=Math.round(fxZOut(z)*10);$('#fxZoT').textContent=fxZOut(z).toFixed(1)+' s'}}
 function fxZoomVal(v){if(!FX||FX.sel<0)return;FX.fx.zooms[FX.sel].z=v/100;$('#fxZvT').textContent=v+'%';fxDraw();fxQueue(900)}
 async function fxAuto(){if(!FX)return;$('#fxMsg').textContent='⏳ cerco le tue reazioni…';const r=await api(`/api/project/${PID}/clip/${FX.id}`,{autozoom:true,rerender:true});
   if(r.fx){FX.fx.zooms=r.fx.zooms;FX.sel=-1;fxSelUI();fxDraw();$('#fxMsg').textContent=r.fx.zooms.length?`⏳ ${r.fx.zooms.length} zoom: aggiorno l'anteprima…`:'Nessuna reazione forte trovata: aggiungili tu con doppio clic'}}
@@ -791,7 +841,7 @@ function fxZoomsClear(){fxSet(f=>f.zooms=[]);FX.sel=-1;fxSelUI()}
 function fxTitleLook(){const t=FX.fx.title,s=FXS.set,g=(k,d)=>t[k]!=null?t[k]:s[d];
   const y=g('y','title_y');return {anim:g('anim','title_anim')||'pop',style:g('style','title_style')||'classico',size:+g('size','title_size')||82,
   y:y==null?(P.layout&&P.layout.cam&&P.layout.mode!=='full'?(P.layout.split||0.4):0.2):y,upper:!!g('upper','title_upper')}}
-function fxTitleUI(){if(!FX||!FXS)return;const L=fxTitleLook();$('#tAnim').value=L.anim;$('#tStyle').value=L.style;$('#tSize').value=L.size;$('#tY').value=Math.round(L.y*100);$('#tUp').checked=L.upper}
+function fxTitleUI(){if(!FX||!FXS)return;const L=fxTitleLook();$('#tAnim').value=L.anim;$('#tStyle').value=L.style;$('#tSize').value=L.size;$('#tY').value=Math.round(L.y*100);$('#tUp').checked=L.upper;fxVals()}
 async function fxTitleStyleAll(){if(!FX)return;const L=fxTitleLook();$('#fxMsg').textContent='⏳ metto lo stesso stile a tutti i titoli…';
   if(FXT){clearTimeout(FXT);await fxSave()}
   await api(`/api/project/${PID}/titlestyle`,{look:L});
