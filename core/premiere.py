@@ -214,6 +214,15 @@ def build_xml(clips, src, info, layout, rendered, out_xml, folder="Jarvis Clippe
                         segs.append((pos, pos + (i1 - i0), i0, i1)); pos += i1 - i0
                 cur = max(cur, ce)
             d = pos
+        # gancio: il momento più forte ripetuto all'inizio, poi la clip da capo
+        g = ((layers or {}).get(c["id"]) or {}).get("gancio")
+        if not g and (c.get("fx") or {}).get("gancio"):
+            gg = c["fx"]["gancio"]; g = [float(gg["s"]) - c["start"], float(gg["e"]) - c["start"]]
+        if g and g[1] > g[0]:
+            gi0, gi1 = a + F(g[0]), a + F(g[1])
+            gl = gi1 - gi0
+            segs = [(0, gl, gi0, gi1)] + [(t0 + gl, t1 + gl, i0, i1) for t0, t1, i0, i1 in segs]
+            d = segs[-1][1]
         nm = f"Clip {c['id']:02d} - {c['score']} - {c.get('title', '')}"[:80]
         x.append(f"<sequence><name>{escape(nm)}</name>{rate}<duration>{d}</duration>"
                  f"<timecode>{rate}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>"

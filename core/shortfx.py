@@ -16,7 +16,7 @@ from . import media, render as vrender
 
 # ------------------------------------------------------------------ impostazioni
 DEFAULTS = {
-    "zoom_on": True, "zoom": 1.3, "zoom_len": 2.4, "zoom_out": 0.4,
+    "zoom_on": True, "zoom": 1.3, "zoom_len": 2.4, "zoom_out": 0.4, "gancio_on": True, "gancio_len": 1.6,
     "title_on": True, "title_size": 82, "title_y": None, "title_upper": False, "title_zoom": False, "title_len": 4.0,
     "title_anim": "pop", "title_style": "classico",
     "caps_on": True, "style": "jarvis", "font": "Provicali", "words": 0, "upper": None, "anim": "pop",
@@ -113,6 +113,32 @@ def title_look(tt, st):
             "size": float(g("size", "title_size") or 82), "y": g("y", "title_y"), "upper": bool(g("upper", "title_upper"))}
 
 
+def pick_gancio(c, half, st=None):
+    """Il momento più forte della clip (urlo, risata, reazione): 1–3 s da mettere all'inizio come gancio.
+    Mai nei primi 2,5 s (sarebbe già all'inizio)."""
+    a, b = float(c["start"]), float(c["end"])
+    L = float((st or {}).get("gancio_len") or 1.6)
+    if b - a < L + 4:
+        return None
+    best = None
+    if half is not None and len(half) > int(b * 2):
+        seg = np.asarray(half[int(a * 2):int(b * 2)], np.float32)
+        n = max(2, int(round(L * 2)))
+        if len(seg) > n + 6:
+            m = np.convolve(seg, np.ones(n) / n, mode="valid")
+            lo = 5  # niente nei primi 2,5 s
+            hi = len(m) - 1
+            if hi > lo:
+                i = lo + int(np.argmax(m[lo:hi]))
+                best = a + i / 2.0
+    if best is None and c.get("peak") is not None and a + 2.5 < float(c["peak"]) < b - 0.5:
+        best = float(c["peak"]) - L * 0.4
+    if best is None:
+        return None
+    s = max(a + 2.5, min(b - L, best))
+    return {"s": round(s, 2), "e": round(s + L, 2)}
+
+
 def default_fx(c, half, st):
     a, b = float(c["start"]), float(c["end"])
     text = clean_title(c.get("hook") or c.get("title") or "")
@@ -120,7 +146,8 @@ def default_fx(c, half, st):
         text = ""
     return {"zooms": auto_zooms(c, half, st) if st["zoom_on"] else [],
             "title": {"on": bool(st["title_on"] and text), "text": text, "s": round(a, 2), "e": round(min(b, a + st["title_len"]), 2)},
-            "caps": bool(st["caps_on"])}
+            "caps": bool(st["caps_on"]),
+            **({"gancio": g} if st.get("gancio_on") and (g := pick_gancio(c, half, st)) else {})}
 
 
 def _ease_out3(p):
@@ -750,14 +777,18 @@ def export_layers(c, fx, st, words, layout, outdir):
     st = cap_look(fx, st)
     cuts = cut_list(fx, a, b)
 
-    def rel(t):  # secondi dall'inizio della clip, tolti i tagli
-        return round(kept_time(cuts, a, t), 3)
+    g = (fx or {}).get("gancio")
+    gl = round(float(g["e"]) - float(g["s"]), 3) if g else 0.0
+
+    def rel(t):  # secondi dall'inizio dello short: dopo il gancio, tolti i tagli
+        return round(gl + kept_time(cuts, a, t), 3)
 
     def gone(s0, e0):  # tutto dentro un taglio
         return any(cs <= s0 and e0 <= ce for cs, ce in cuts)
     os.makedirs(outdir, exist_ok=True)
     res = {"caps": [], "title": None, "zooms": [], "center": cam_center(layout, W, H),
-           "cuts": [[round(s0 - a, 3), round(e0 - a, 3)] for s0, e0 in cuts]}
+           "cuts": [[round(s0 - a, 3), round(e0 - a, 3)] for s0, e0 in cuts],
+           "gancio": [round(float(g["s"]) - a, 3), round(float(g["e"]) - a, 3)] if g else None}
     if fx.get("caps") and words:
         pieces = caption_pieces(words, st, W, H, a, b)
         fcache = {}

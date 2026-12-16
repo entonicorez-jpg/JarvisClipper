@@ -7,7 +7,7 @@ from flask import Flask, jsonify, request, send_file, send_from_directory, abort
 FROZEN = getattr(sys, "frozen", False)
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))  # file dell'app (sola lettura)
 sys.path.insert(0, BASE)
-from core import media, analyze, render, shortfx, premiere, gpu, autoedit, updater, kdenlive, filmcraft, impara, layout as lay  # noqa: E402
+from core import media, analyze, render, shortfx, premiere, gpu, autoedit, updater, kdenlive, filmcraft, impara, publish, layout as lay  # noqa: E402
 
 # dati scrivibili: accanto allo script, oppure in %LOCALAPPDATA%\JarvisClipper se è l'app installata
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "JarvisClipper") if FROZEN else BASE
@@ -361,6 +361,34 @@ def render_clip(pid, p, c, out, preview, trh, progress=lambda f: None):
             words = clip_words(pid, p, c, trh)
         except Exception as e:
             set_job(pid, log=f"Sottotitoli della clip {c['id']} non fatti: {e}")
+    g = fx.get("gancio")
+    if g and float(g["e"]) - float(g["s"]) > 0.3:
+        # gancio: il momento più forte (zoomato) prima, poi la clip da capo; due pezzi uniti senza ricodificare
+        gfx = {"zooms": [{"s": g["s"], "e": g["e"], "z": max(1.3, float(st.get("zoom") or 1.3) + 0.05), "out": 0.15}],
+               "caps": fx.get("caps"), "cap": fx.get("cap"), "title": {"on": False, "text": "", "s": g["s"], "e": g["s"]}}
+        part1, part2 = out + ".gancio.mp4", out + ".resto.mp4"
+        shortfx.render(p["src_path"], p["info"], p["layout"], float(g["s"]), float(g["e"]), part1, gfx, st, words,
+                       preview=preview, censor=clip_censor(p, c), progress=lambda f: progress(0.1 * f), stop=lambda: stopped(pid))
+        fx2 = dict(fx); fx2.pop("gancio", None)
+        fx2.setdefault("zooms", [])
+        shortfx.render(p["src_path"], p["info"], p["layout"], c["start"], c["end"], part2, fx2, st, words,
+                       preview=preview, censor=clip_censor(p, c), progress=lambda f: progress(0.1 + 0.9 * f), stop=lambda: stopped(pid))
+        lst = out + ".lista.txt"
+        with open(lst, "w", encoding="utf-8") as f:
+            for q in (part1, part2):
+                f.write("file '" + q.replace("\\", "/").replace("'", "'\\''") + "'\n")
+        r = media.run(["-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy",
+                       "-movflags", "+faststart", out])
+        if r.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) < 1000:
+            media.run(["-y", "-hide_banner", "-loglevel", "error", "-i", part1, "-i", part2, "-filter_complex",
+                       "[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][a]", "-map", "[v]", "-map", "[a]"]
+                      + media.venc("preview" if preview else "high") + ["-c:a", "aac", "-b:a", "192k", out])
+        for q in (part1, part2, lst):
+            try:
+                os.remove(q)
+            except OSError:
+                pass
+        return out
     if shortfx.needs_fx(fx, st, words):
         return shortfx.render(p["src_path"], p["info"], p["layout"], c["start"], c["end"], out, fx, st, words,
                               preview=preview, censor=clip_censor(p, c), progress=progress, stop=lambda: stopped(pid))
@@ -1238,6 +1266,8 @@ def api_analyze(pid):
 def api_clip(pid, cid):
     data = request.json or {}
     out = None
+    if any(k in data for k in ("fx", "start", "end")):
+        MP4ST.pop(f"{pid}/{cid}", None)  # l'MP4 esportato prima non è più quello giusto
     with LOCK:
         p = load(pid)
         for c in p["clips"]:
@@ -1312,6 +1342,14 @@ def clean_fx(fx, c):
     if isinstance(cp.get("style"), str) and cp["style"]:
         cap["style"] = cp["style"][:20]
     out = {"zooms": zs, "caps": bool(fx.get("caps")), "title": tt}
+    g = fx.get("gancio")
+    if isinstance(g, dict):
+        try:
+            gs, ge = max(c["start"], float(g["s"])), min(c["end"], float(g["e"]))
+            if ge - gs >= 0.4:
+                out["gancio"] = {"s": round(gs, 2), "e": round(ge, 2)}
+        except Exception:
+            pass
     sp = sorted({round(float(x), 2) for x in (fx.get("splits") or []) if isinstance(x, (int, float)) and c["start"] < float(x) < c["end"]})
     if sp:
         out["splits"] = sp[:200]
@@ -1584,6 +1622,82 @@ def api_clip_capwords(pid, cid):
         threading.Thread(target=work, daemon=True).start()
     c = next((x for x in load(pid)["clips"] if x["id"] == cid), {})
     return jsonify({"running": bool(CAPW.get(key)), "words": c.get("capwords") or []})
+
+
+# ------------------------------------------------------------------ coda di pubblicazione + titoli con Gemini
+def _said(c):
+    return " ".join((w.get("w") or "").strip() for w in (c.get("capwords") or []))
+
+
+def _gkey():
+    c = cfg()
+    return (c.get("gemini_key") or "").strip(), c.get("gemini_model") or ""
+
+
+@app.route("/api/project/<pid>/publish", methods=["GET", "POST"])
+def api_publish(pid):
+    p = load(pid)
+    if request.method == "POST":
+        d = request.json or {}
+        if d.get("plan") is not None:  # salva le modifiche fatte a mano
+            with LOCK:
+                q = load(pid); q["pubplan"] = d["plan"]; save(q)
+            return jsonify({"ok": True})
+        ids = [int(i) for i in d.get("ids") or []] or [c["id"] for c in p["clips"] if c.get("selected", True)]
+        clips = [c for c in p["clips"] if c["id"] in ids]
+        key, model = _gkey()
+        tx, ai = publish.texts(clips, key, model, _said)
+        when = publish.schedule(len(clips), d.get("per_day", 2))
+        items = []
+        for c, t, w in zip(clips, tx, when):
+            items.append({"id": c["id"], "scelto": 0, "quando": w, **{k: t.get(k, "") for k in ("titoli", "tiktok", "shorts_titolo", "shorts_desc", "reel")},
+                          "fatto": {}})
+        plan = {"items": items, "ai": ai, "per_day": d.get("per_day", 2), "creato": time.strftime("%Y-%m-%d %H:%M")}
+        with LOCK:
+            q = load(pid); q["pubplan"] = plan; save(q)
+        return jsonify(plan)
+    return jsonify(p.get("pubplan") or {"items": []})
+
+
+@app.route("/api/project/<pid>/publish/txt", methods=["POST"])
+def api_publish_txt(pid):
+    p = load(pid); plan = p.get("pubplan") or {"items": []}
+    out = p["out_dir"]; os.makedirs(out, exist_ok=True)
+    fp = os.path.join(out, f"Piano pubblicazione {time.strftime('%Y-%m-%d %H%M')}.txt")
+    lines = []
+    for it in plan["items"]:
+        w = it.get("quando") or {}
+        tit = (it.get("titoli") or [""])[it.get("scelto", 0) if it.get("scelto", 0) < len(it.get("titoli") or [""]) else 0]
+        lines += [f"=== Clip {it['id']} · {tit}", f"Giorno {w.get('giorno', '')} · TikTok {w.get('tiktok', '')} · Shorts {w.get('shorts', '')} · Reel {w.get('reel', '')}",
+                  "", "TIKTOK:", it.get("tiktok", ""), "", "YOUTUBE SHORTS:", it.get("shorts_titolo", ""), it.get("shorts_desc", ""),
+                  "", "INSTAGRAM REEL:", it.get("reel", ""), "", ""]
+    open(fp, "w", encoding="utf-8").write("\n".join(lines))
+    try:
+        os.startfile(fp)
+    except Exception:
+        pass
+    return jsonify({"path": fp})
+
+
+@app.route("/api/project/<pid>/clip/<int:cid>/gancio")
+def api_clip_gancio(pid, cid):
+    p = load(pid)
+    c = next((x for x in p["clips"] if x["id"] == cid), None)
+    if not c:
+        abort(404)
+    a = float(request.args.get("a", c["start"])); b = float(request.args.get("b", c["end"]))
+    return jsonify({"gancio": shortfx.pick_gancio(dict(c, start=a, end=b), load_half(pid), shortfx.settings(cfg()))})
+
+
+@app.route("/api/project/<pid>/clip/<int:cid>/titles", methods=["POST"])
+def api_clip_titles(pid, cid):
+    p = load(pid)
+    c = next((x for x in p["clips"] if x["id"] == cid), None)
+    if not c:
+        abort(404)
+    key, model = _gkey()
+    tx, ai = publish.texts([c], key, model, _said)
+    return jsonify({"ai": ai, **tx[0]})
 
 
 # ------------------------------------------------------------------ esporta UNA clip in MP4 e condividi
