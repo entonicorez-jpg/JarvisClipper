@@ -43,3 +43,18 @@ Name: "{autodesktop}\Jarvis Clipper"; Filename: "{app}\JarvisClipper.exe"; Tasks
 [Run]
 Filename: "{app}\JarvisClipper.exe"; Description: "Apri Jarvis Clipper"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\JarvisClipper.exe"; Flags: nowait; Check: WizardSilent
+
+[Code]
+// Prima di installare chiude Jarvis Clipper (anche se è rimasto aperto in sottofondo) e aspetta che sia chiuso:
+// se i file vengono copiati mentre l'app è aperta, l'aggiornamento non va a buon fine.
+function InitializeSetup(): Boolean;
+var
+  Code, I: Integer;
+begin
+  for I := 1 to 3 do
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM JarvisClipper.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Sleep(1200);
+  end;
+  Result := True;
+end;
