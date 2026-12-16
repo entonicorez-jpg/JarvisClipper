@@ -330,7 +330,7 @@ def build_autoedit_xml(ed, src, info, cam, out_xml, name="Montaggio Jarvis", fx=
         zclips, fxclips = [], []
 
     def transform(z):
-        x0, y0, w, h, S = view(info, cam, z["lv"], ed["zoom"])
+        x0, y0, w, h, S = view(info, cam, z["lv"], ed["zoom"], ed.get("full", 0.93))
         fxp = S * x0 / (S - 1) if S > 1.0001 else W / 2
         fyp = S * y0 / (S - 1) if S > 1.0001 else H / 2
         d = z["end"] - z["start"]
@@ -378,7 +378,7 @@ def build_autoedit_xml(ed, src, info, cam, out_xml, name="Montaggio Jarvis", fx=
                 f"</samplecharacteristics></video>{aud}</media></file>")
 
     def motion(lv):
-        x0, y0, w, h, s = view(info, cam, lv, ed["zoom"])
+        x0, y0, w, h, s = view(info, cam, lv, ed["zoom"], ed.get("full", 0.93))
         ax = W / 2 + (W / 2 - (x0 + w / 2)) * s
         ay = H / 2 + (H / 2 - (y0 + h / 2)) * s
         return ("<filter><effect><name>Basic Motion</name><effectid>basic</effectid><effectcategory>motion</effectcategory>"

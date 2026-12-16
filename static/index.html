@@ -422,7 +422,9 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
           <label class="tog"><input type="checkbox" id="eNoSpam" checked> ✂️ Togli lo spam TikTok (ringraziamenti, tap tap, follow, regali…)</label>
           <label class="tog"><input type="checkbox" id="eCensor" checked> 🤬 Bip sulle parolacce</label>
           <label class="field" id="eModelBox">Precisione nel capire cosa dici <select id="eModel"><option value="base">Veloce</option><option value="small" selected>Bilanciata</option><option value="medium">Massima (lenta)</option></select></label>
-          <label class="tog"><input type="checkbox" id="eFull" checked> Cam quasi a tutto schermo sulle reazioni più forti</label>
+          <label class="field">Tipo di zoom <select id="eKind"><option value="misto" selected>Misto · zoom sulla cam, cam piena sulle reazioni più forti</option><option value="zoom">Solo zoom sulla cam</option><option value="piena">Tutti a cam piena</option></select></label>
+          <label class="field">Quanto è piena la "cam piena" <select id="eFullAmt"><option value="quasi">Quasi piena · 80%</option><option value="normale" selected>Normale · 93%</option><option value="piena">Tutta piena · 100%</option></select></label>
+          <label class="tog" style="display:none"><input type="checkbox" id="eFull" checked> Cam quasi a tutto schermo sulle reazioni più forti</label>
           <label class="tog"><input type="checkbox" id="eBlur" checked> Motion blur quando lo zoom entra</label>
           <label class="tog"><input type="checkbox" id="eOutBlur" checked> Anche l'uscita animata (se no: stacco netto)</label>
           <label class="tog"><input type="checkbox" id="eNoCam"> Non c'è la cam (solo tagli)</label>
@@ -465,6 +467,9 @@ details p{margin:6px 0 0;max-height:110px;overflow:auto;color:#c5ccd6}
           <div class="panel insp" id="eInsp"><h4>Selezione</h4><div class="hint">Clicca un pezzo o uno zoom nella timeline.</div></div>
           <div class="panel"><h4>Stile zoom</h4>
             <label class="field">Forza <select id="eZoom2" onchange="edSetStyle()"><option value="1.18">Leggero · 118%</option><option value="1.32">Normale · 132%</option><option value="1.5">Forte · 150%</option></select></label>
+            <label class="field">Cam piena <input type="range" min="60" max="105" id="eFull2" oninput="$('#eFull2T').textContent=this.value+'%'" onchange="ED.full=this.value/100;edChanged()"> <b id="eFull2T"></b></label>
+            <div class="hint" style="margin:-6px 0 8px">quanto la cam riempie lo schermo negli zoom "cam piena" (100% = tutta l'altezza)</div>
+            <div class="row" style="flex-wrap:wrap;gap:6px"><button class="sm" onclick="edAllLv(2)">🔴 Tutti cam piena</button><button class="sm" onclick="edAllLv(1)">🟠 Tutti zoom</button><button class="sm" onclick="edAllFx('blur')">Tutti con blur</button><button class="sm" onclick="edAllFx('cut')">Tutti stacco netto</button></div>
             <label class="tog"><input type="checkbox" id="eBlur2" onchange="edSetStyle()"> Motion blur in entrata</label>
             <label class="tog"><input type="checkbox" id="eOut2" onchange="edSetStyle()"> Uscita animata</label>
             <label class="tog"><input type="checkbox" id="eSfx2" onchange="edSetStyle()"> Swoosh sugli zoom</label>
@@ -1237,7 +1242,7 @@ function camEditInit(){
   $('#eNoCam').checked=!P.edit_cam&&!!P.edit;
   const o=(P.edit&&P.edit.opts)||{};
   if(o.ritmo)$('#eRitmo').value=o.ritmo; if(o.zoom)$('#eZoom').value=o.zoom; if(o.densita)$('#eDens').value=o.densita; if(o.nospam!=null)$('#eNoSpam').checked=o.nospam; if(o.censor!=null)$('#eCensor').checked=o.censor; if(o.model)$('#eModel').value=o.model;
-  if(o.full_cam!=null)$('#eFull').checked=o.full_cam; if(o.blur!=null)$('#eBlur').checked=o.blur; if(o.out)$('#eOutBlur').checked=o.out==='blur';
+  if(o.full_cam!=null)$('#eFull').checked=o.full_cam;if(o.zoom_kind)$('#eKind').value=o.zoom_kind;if(o.full)$('#eFullAmt').value=o.full; if(o.blur!=null)$('#eBlur').checked=o.blur; if(o.out)$('#eOutBlur').checked=o.out==='blur';
 }
 function cpos(e){const b=$('#cov').getBoundingClientRect(),k=P.info.w/b.width;return{x:(e.clientX-b.left)*k,y:(e.clientY-b.top)*k,k}}
 function camDraw(){const im=$('#cframe'),cv=$('#cov');if(!im.naturalWidth)return;const d=devicePixelRatio;
@@ -1279,7 +1284,7 @@ async function ytStart(){await camSave();
   if(!r.ok)alert('Aspetta che finisca il lavoro in corso');else{$('#jobbar').classList.remove('hidden');window.scrollTo({top:0,behavior:'smooth'})}}
 async function startEdit(){await camSave();
   const r=await api(`/api/project/${PID}/edit/analyze`,{ritmo:$('#eRitmo').value,zoom:$('#eZoom').value,densita:$('#eDens').value,nospam:$('#eNoSpam').checked,censor:$('#eCensor').checked,model:$('#eModel').value,
-    full_cam:$('#eFull').checked,blur:$('#eBlur').checked,out:$('#eOutBlur').checked?'blur':'netto',
+    full_cam:$('#eKind').value!=='zoom',zoom_kind:$('#eKind').value,full:$('#eFullAmt').value,blur:$('#eBlur').checked,out:$('#eOutBlur').checked?'blur':'netto',
     ai_prompt:$('#aiPrompt0').value.trim(),ai_video:$('#aiVideo0').checked});
   if(!r.ok)alert('Aspetta che finisca il lavoro in corso');else{ED=null;$('#jobbar').classList.remove('hidden')}}
 
@@ -1351,7 +1356,7 @@ async function edLoad(){
   v.onloadedmetadata=()=>{if(v.currentTime<ED.range[0]||v.currentTime>ED.range[1])v.currentTime=(ED.keep[0]||ED.range)[0]};
   if(v.readyState>0)v.currentTime=(ED.keep[0]||ED.range)[0];
   $('#eZoom2').value=String([1.18,1.32,1.5].reduce((a,b)=>Math.abs(b-ED.zoom)<Math.abs(a-ED.zoom)?b:a));
-  $('#eBlur2').checked=ED.blur;$('#eOut2').checked=ED.out==='blur';$('#eSfx2').checked=ED.zoom_sfx===true;
+  $('#eFull2').value=Math.round((ED.full||0.93)*100);$('#eFull2T').textContent=Math.round((ED.full||0.93)*100)+'%';$('#eBlur2').checked=ED.blur;$('#eOut2').checked=ED.out==='blur';$('#eSfx2').checked=ED.zoom_sfx===true;
   api(`/api/project/${PID}/energy?start=${e.range[0]}&end=${e.range[1]}&step=0.5`).then(d=>{ED.energy=d;edDraw()});
   edStats();edInsp();
   if(!ED.ro){ED.ro=new ResizeObserver(()=>edDraw());ED.ro.observe($('#etlBox'))}
@@ -1359,7 +1364,7 @@ async function edLoad(){
 }
 /* --- geometria dello zoom (uguale al render) --- */
 function zoomView(lv){const I=P.info,c=ED.cam;if(!lv||!c)return null;
-  const S=lv===1?ED.zoom:Math.max(ED.zoom,Math.min(3.2,I.h/(c.h*1.08)));const w=I.w/S,h=I.h/S;
+  const S=lv===1?ED.zoom:Math.max(ED.zoom,Math.min(3.2,I.h/c.h*(ED.full||0.93)));const w=I.w/S,h=I.h/S;
   const x0=clamp(c.x+c.w/2-w/2,0,I.w-w),y0=clamp(c.y+c.h/2-h/2,0,I.h-h);return{S,x0,y0}}
 function keepAt(t){return ED.keep.find(k=>t>=k[0]&&t<k[1])}
 function zoneOf(z){let s=Infinity,e=-Infinity;for(const [a,b] of ED.keep){if(b>z.s&&a<z.e){s=Math.min(s,Math.max(a,z.s));e=Math.max(e,Math.min(b,z.e))}}return s<e?[s,e]:null}
@@ -1481,7 +1486,7 @@ function pushHist(){hist.push(snap());if(hist.length>100)hist.shift();redo=[]}
 function edUndo(){if(!hist.length)return;redo.push(snap());restore(hist.pop());sel=null;edChanged(true)}
 function edRedo(){if(!redo.length)return;hist.push(snap());restore(redo.pop());sel=null;edChanged(true)}
 function edChanged(){edInsp();edStatsLocal();edDraw();clearTimeout(saveT);saveT=setTimeout(edSave,500)}
-async function edSave(){if(!ED)return;const r=await api(`/api/project/${PID}/edit/save`,{keep:ED.keep,zooms:ED.zooms,zoom:ED.zoom,blur:ED.blur,out:ED.out,censor:ED.censor,sfx:ED.sfx!==false});if(r.report){ED.report=r.report;edStats()}}
+async function edSave(){if(!ED)return;const r=await api(`/api/project/${PID}/edit/save`,{keep:ED.keep,zooms:ED.zooms,zoom:ED.zoom,full:ED.full||0.93,blur:ED.blur,out:ED.out,censor:ED.censor,sfx:ED.sfx!==false});if(r.report){ED.report=r.report;edStats()}}
 function snapPts(){const p=[ED.range[0],ED.range[1]];for(const k of ED.keep)p.push(k[0],k[1]);return p}
 function snapT(t){const tol=10*(ED.tl.b-ED.tl.a)/ED.tl.W;let best=t,bd=tol;for(const p of snapPts()){const d=Math.abs(p-t);if(d<bd){bd=d;best=p}}return best}
 function clipIndexAt(t){let i=ED.keep.findIndex(k=>t>=k[0]&&t<k[1]);if(i<0)i=ED.keep.findIndex(k=>k[0]>=t);return i}
@@ -1508,6 +1513,13 @@ function edDelete(){if(!sel)return;pushHist();
   sel=null;edChanged()}
 function edRestore(){if(!sel||sel.type!=='gap')return;const {a,b}=sel;const keep=[...ED.keep,[a,b]].sort((p,q)=>p[0]-q[0]);
   const m=[];for(const k of keep){if(m.length&&k[0]<=m[m.length-1][1]+0.01)m[m.length-1][1]=Math.max(m[m.length-1][1],k[1]);else m.push([...k])}ED.keep=m;sel=null;edChanged()}
+function toast(m){let t=document.getElementById('toast');if(!t){t=document.createElement('div');t.id='toast';t.style.cssText='position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#1d232c;border:1px solid #53fc18;color:#fff;padding:10px 16px;border-radius:12px;z-index:99;font-size:14px;box-shadow:0 6px 24px #0008;transition:opacity .3s';document.body.appendChild(t)}
+  t.textContent=m;t.style.opacity=1;clearTimeout(t._h);t._h=setTimeout(()=>t.style.opacity=0,2600)}
+function edAllLv(lv,from){pushHist();let n=0;for(const z of ED.zooms){if(from!=null&&z.s<from)continue;if(z.lv!==lv){z.lv=lv;n++}}edChanged();toast(`${n} zoom cambiati in ${lv===2?'cam piena':'zoom sulla cam'}`)}
+function edAllFx(fx,from){pushHist();for(const z of ED.zooms){if(from!=null&&z.s<from)continue;z.fx=fx}edChanged();toast(fx==='cut'?'Tutti gli zoom entrano con stacco netto':'Tutti gli zoom entrano con il blur')}
+function edCopyAll(scope){const z=ED.zooms.find(q=>sel&&q.id===sel.id);if(!z)return;pushHist();let n=0;
+  for(const q of ED.zooms){if(q===z)continue;if(scope==='dopo'&&q.s<z.s)continue;if(scope==='uguali'&&q.lv!==z.lv)continue;q.lv=z.lv;q.fx=z.fx;n++}
+  edChanged();toast(`Ho cambiato ${n} zoom così: ${z.lv===2?'cam piena':'zoom'} · ${z.fx==='cut'?'stacco netto':'blur'}`)}
 function edSetLv(lv){const z=ED.zooms.find(q=>sel&&q.id===sel.id);if(!z)return;pushHist();z.lv=lv;edChanged()}
 function edSetStyle(){ED.zoom=+$('#eZoom2').value;ED.blur=$('#eBlur2').checked;ED.out=$('#eOut2').checked?'blur':'netto';ED.zoom_sfx=$('#eSfx2').checked;edChanged()}
 function edGo(t){const v=$('#ev');v.currentTime=Math.max(ED.range[0],t-1.5);v.play()}
@@ -1518,6 +1530,7 @@ function edInsp(){const box=$('#eInsp');let h='<h4>Selezione</h4>';
     h+=`<b>${z.lv===2?'🔴 Cam a tutto schermo':'🟠 Zoom sulla cam'}</b><div class="hint">${tcs(z.s)} → ${tcs(z.e)} · ${(z.e-z.s).toFixed(1)} s · copre ${nClip} clip</div>
       <div class="row"><div class="seg"><button class="${z.lv===1?'on':''}" onclick="edSetLv(1)">Zoom</button><button class="${z.lv===2?'on':''}" onclick="edSetLv(2)">Cam piena</button></div></div>
       <div class="row"><div class="seg"><button class="${z.fx!=='cut'?'on':''}" onclick="edSetFx('blur')">Entra con blur</button><button class="${z.fx==='cut'?'on':''}" onclick="edSetFx('cut')">Stacco netto</button></div></div>
+      <div class="row" style="flex-wrap:wrap;gap:6px"><b style="font-size:12px;width:100%">Cambia tutti gli zoom così:</b><button class="sm pri" onclick="edCopyAll('tutti')">Tutti</button><button class="sm" onclick="edCopyAll('dopo')">Solo da qui in poi</button></div>
       <div class="row"><button onclick="edExtendStart()" title="[">⇤ Una clip prima</button><button onclick="edShrink()">Togli l'ultima clip</button><button class="pri" onclick="edExtend()" title="]">Allunga alla clip dopo ⇥</button></div>
       <div class="row"><button onclick="edGo(${z.s})">▶ Guardalo</button><button onclick="edDelete()">🗑 Elimina zoom</button></div>
       <div class="hint" style="margin-top:6px">I bordi si agganciano alle clip quando li trascini (tieni Alt per muoverli liberi). Tasti: <span class="kbd">]</span> allunga · <span class="kbd">[</span> una clip prima.</div>`}

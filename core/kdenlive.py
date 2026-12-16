@@ -117,7 +117,7 @@ def build(ed, src, info, cam, out_path, name="Montaggio Jarvis", fx=None, sfx=No
     v2_pos = a2_pos = 0
 
     def rect(lv):
-        x0, y0, w, h, s = view(info, cam, lv, ed["zoom"])
+        x0, y0, w, h, s = view(info, cam, lv, ed["zoom"], ed.get("full", 0.93))
         return f"{-x0 * s:.2f} {-y0 * s:.2f} {W * s:.2f} {H * s:.2f} 1.000000"
 
     full = f"0 0 {W} {H} 1.000000"

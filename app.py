@@ -987,6 +987,8 @@ def api_edit_save(pid):
         if "censor" in d:
             ed["censor"] = [{"s": float(c["s"]), "e": float(c["e"]), "w": str(c.get("w", ""))[:40], "on": bool(c.get("on", True))}
                             for c in d["censor"]]
+        if isinstance(d.get("full"), (int, float)):
+            ed["full"] = max(0.5, min(1.1, float(d["full"])))
         for k in ("zoom", "blur", "out", "sfx", "zoom_sfx"):
             if k in d:
                 ed[k] = d[k]

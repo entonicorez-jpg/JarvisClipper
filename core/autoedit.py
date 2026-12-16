@@ -164,7 +164,7 @@ def voice_z(half, keep, rs):
     return analyze.smooth(half - base, 2)
 
 
-def auto_zooms(keep, half, rs, density="normali", full_cam=True):
+def auto_zooms(keep, half, rs, density="normali", full_cam=True, kind="misto"):
     """Zoom agganciati alle clip (pezzi tenuti).
     - reazione forte -> cam piena con motion blur; reazione -> zoom con blur
     - con densità alta: zoom "a ritmo" (stacco netto) su una clip ogni N mentre parli, stile YouTube."""
@@ -183,6 +183,10 @@ def auto_zooms(keep, half, rs, density="normali", full_cam=True):
             lv = 1
         elif every and d >= 1.0 and since + 1 >= every:
             lv, fx = 1, "cut"
+        if lv and kind == "zoom":
+            lv = 1
+        elif lv and kind == "piena":
+            lv = 2
         if lv:
             prev = zooms[-1] if zooms else None
             if prev and abs(prev["e"] - a) < 0.05 and prev["lv"] == lv and prev["fx"] == fx and fx == "blur":
@@ -245,8 +249,9 @@ def analyze_edit(path, info, cam, opts, half_full=None, progress=lambda f, m: No
             censor = W.censor_ranges([w for sg in segs for w in sg["words"]])
             log(f"Parolacce da censurare: {len(censor)}")
     progress(0.95, "Decido dove mettere gli zoom…")
-    zooms = auto_zooms(keep, half, rs, opts.get("densita", "normali"), opts.get("full_cam", True)) if cam else []
+    zooms = auto_zooms(keep, half, rs, opts.get("densita", "normali"), opts.get("full_cam", True), opts.get("zoom_kind", "misto")) if cam else []
     ed = {"keep": keep, "zooms": zooms, "range": [rs, re_], "zoom": ZOOM.get(opts.get("zoom", "normale"), 1.32),
+          "full": FULL.get(opts.get("full", "normale"), 0.93),
           "blur": bool(opts.get("blur", True)), "out": opts.get("out", "blur"), "opts": opts,
           "spam": spam, "censor": censor}
     ed["report"] = report(ed)
@@ -333,13 +338,17 @@ def subpieces(pieces, ed):
 
 
 # ------------------------------------------------------------------ inquadrature
-def view(info, cam, level, zoom):
-    """Regione della sorgente mostrata a schermo intero: (x0, y0, w, h, scala)."""
+FULL = {"quasi": 0.8, "normale": 0.93, "piena": 1.0}
+
+
+def view(info, cam, level, zoom, full=0.93):
+    """Regione della sorgente mostrata a schermo intero: (x0, y0, w, h, scala).
+    full = quanto la cam riempie l'altezza dello schermo con "cam piena" (1.0 = tutta)."""
     W, H = info["w"], info["h"]
     if level == 0 or not cam:
         return 0.0, 0.0, float(W), float(H), 1.0
     cx, cy = cam["x"] + cam["w"] / 2, cam["y"] + cam["h"] / 2
-    s = zoom if level == 1 else max(zoom, min(3.2, H / (cam["h"] * 1.08)))
+    s = zoom if level == 1 else max(zoom, min(3.2, H / cam["h"] * float(full or 0.93)))
     w, h = W / s, H / s
     x0 = min(max(0.0, cx - w / 2), W - w)
     y0 = min(max(0.0, cy - h / 2), H - h)
@@ -387,7 +396,7 @@ def bleep_args(ranges, a, b, preview):
 
 def _encode(path, info, cam, ed, a, b, lv, kind, out, W, H, preview, with_audio=True):
     fps = info["fps"]
-    x0, y0, w, h, S = view(info, cam, lv, ed["zoom"])
+    x0, y0, w, h, S = view(info, cam, lv, ed["zoom"], ed.get("full", 0.93))
     if kind == "static" or S <= 1.001:
         vf = (f"crop={int(w) - int(w) % 2}:{int(h) - int(h) % 2}:{int(x0)}:{int(y0)},"
               f"scale={W}:{H}:flags=lanczos,setsar=1,fps={fps:.4f},format=yuv420p")
